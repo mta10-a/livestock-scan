@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +19,45 @@ const catatan = [];
 function cek(nama, kondisi, detail = '') {
   if (kondisi) { lulus++; catatan.push(`  OK   ${nama}`); }
   else { gagal++; catatan.push(`  GAGAL ${nama}${detail ? ' -> ' + detail : ''}`); }
+}
+
+async function bersihkanAkun(email) {
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dirData = process.env.DATA_DIR || path.join(DIR_BACKEND, 'data');
+    const db = new DatabaseSync(path.join(dirData, 'livestock.db'));
+    const daftar = email.map((e) => String(e).toLowerCase());
+    const ph = daftar.map(() => '?').join(',');
+    const id = db.prepare(`SELECT id FROM users WHERE email IN (${ph})`).all(...daftar).map((u) => Number(u.id));
+    if (!id.length) { db.close(); return; }
+
+    const p = id.map(() => '?').join(',');
+    db.exec('BEGIN');
+    try {
+      db.prepare(`DELETE FROM pesan_konsultasi WHERE konsultasi_id IN (SELECT id FROM konsultasi WHERE user_id IN (${p}) OR dokter_id IN (${p}))`).run(...id, ...id);
+      db.prepare(`DELETE FROM konsultasi WHERE user_id IN (${p}) OR dokter_id IN (${p})`).run(...id, ...id);
+      db.prepare(`DELETE FROM sertifikat WHERE user_id IN (${p}) OR dokter_id IN (${p})`).run(...id, ...id);
+      db.prepare(`DELETE FROM riwayat WHERE user_id IN (${p})`).run(...id);
+      db.prepare(`DELETE FROM laporan_wabah WHERE user_id IN (${p})`).run(...id);
+      db.prepare(`DELETE FROM pesanan WHERE user_id IN (${p})`).run(...id);
+      db.prepare(`DELETE FROM transaksi WHERE user_id IN (${p})`).run(...id);
+      db.prepare(`DELETE FROM log_aktivitas WHERE user_id IN (${p})`).run(...id);
+      db.prepare(`DELETE FROM dokter WHERE user_id IN (${p})`).run(...id);
+      db.prepare(`DELETE FROM users WHERE id IN (${p})`).run(...id);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    db.close();
+
+    const dirStr = path.join(dirData, 'berkas-str');
+    if (fs.existsSync(dirStr)) {
+      for (const nama of fs.readdirSync(dirStr)) {
+        if (id.includes(Number(String(nama).split('-')[0]))) fs.rmSync(path.join(dirStr, nama));
+      }
+    }
+  } catch {}
 }
 
 async function tungguBackend(base, percobaan = 40) {
@@ -69,15 +110,77 @@ async function kirim(base, path, { method = 'GET', token, body, form } = {}) {
 
 const emailUnik = () => `peternak${Date.now()}${Math.floor(Math.random() * 999)}@mail.com`;
 
+async function daftarTerverifikasi(base, nama, email) {
+  const reg = await kirim(base, '/api/register', {
+    method: 'POST',
+    body: { nama, email, password: 'rahasia123' },
+  });
+  if (reg.status !== 201 || !reg.data.otp_demo) return { reg, ver: reg };
+  const ver = await kirim(base, '/api/register/verifikasi', {
+    method: 'POST',
+    body: { email, otp: reg.data.otp_demo },
+  });
+  return { reg, ver };
+}
+
+function kunciMidtrans() {
+  try {
+    const isi = fs.readFileSync(path.join(DIR_BACKEND, 'data', '.midtrans'), 'utf8');
+    const hasil = {};
+    for (const baris of isi.split(/\r?\n/)) {
+      const potong = baris.trim();
+      if (!potong || potong.startsWith('#')) continue;
+      const i = potong.indexOf('=');
+      if (i > 0) hasil[potong.slice(0, i).trim()] = potong.slice(i + 1).trim();
+    }
+    return hasil.MIDTRANS_SIGNATURE_KEY || hasil.MIDTRANS_SERVER_KEY || '';
+  } catch {
+    return '';
+  }
+}
+
+async function tandaiLunas(base, kode, total) {
+  const key = kunciMidtrans();
+  if (!key) return null;
+  const gross = Number(total).toFixed(2);
+  const signature = crypto
+    .createHash('sha512')
+    .update(`${kode}200${gross}${key}`)
+    .digest('hex');
+  return kirim(base, '/api/pembayaran/midtrans/notifikasi', {
+    method: 'POST',
+    body: {
+      order_id: kode,
+      status_code: '200',
+      gross_amount: gross,
+      signature_key: signature,
+      transaction_status: 'settlement',
+      fraud_status: 'accept',
+      transaction_id: 'uji-' + kode,
+      payment_type: 'bank_transfer',
+    },
+  });
+}
+
 async function main() {
   console.log('== Uji API LivestockHealth Scan ==\n');
 
   if (!await tungguBackend(B1)) { console.error('Backend tidak merespons di ' + B1); process.exit(1); }
 
   const emailA = emailUnik();
-  let r = await kirim(B1, '/api/register', { method: 'POST', body: { nama: 'Budi Peternak', email: emailA, password: 'rahasia123' } });
-  cek('RF-01 registrasi valid -> 201 + token', r.status === 201 && !!r.data.token, JSON.stringify(r.data));
+  let r = await kirim(B1, '/api/register', {
+    method: 'POST',
+    body: { nama: 'Budi Peternak', email: emailA, password: 'rahasia123', no_hp: '081234567890' },
+  });
+  cek('RF-01 registrasi valid -> 201 menunggu OTP', r.status === 201 && r.data.butuh_verifikasi === true, JSON.stringify(r.data));
+  cek('RF-01 kode OTP demo tersedia di luar produksi', /^[0-9]{6}$/.test(String(r.data.otp_demo || '')), String(r.data.otp_demo));
   cek('RF-01 password tidak dikembalikan', !JSON.stringify(r.data).includes('rahasia123') && !('password_hash' in (r.data.user || {})));
+
+  r = await kirim(B1, '/api/register/verifikasi', {
+    method: 'POST',
+    body: { email: emailA, otp: r.data.otp_demo },
+  });
+  cek('RF-01 verifikasi OTP -> 200 + token', r.status === 200 && !!r.data.token, JSON.stringify(r.data).slice(0, 200));
   cek('RF-01 kuota awal 3', r.data.user?.sisa_scan === 3, String(r.data.user?.sisa_scan));
   const tokenA = r.data.token;
 
@@ -146,6 +249,9 @@ async function main() {
   cek('RF-14 rekomendasi medis terisi', (r.data.hasil?.rekomendasi?.medis || []).length > 0);
   cek('RF-15 rekomendasi herbal terisi', (r.data.hasil?.rekomendasi?.herbal || []).length > 0);
   cek('RF-16 penurunan kuota 3 -> 2', r.data.sisa_scan === 2, String(r.data.sisa_scan));
+
+  const pendapat = r.data.hasil?.pendapat_kedua;
+  cek('Pendapat kedua: bentuk data dikenali', pendapat === null || (typeof pendapat === 'object' && typeof pendapat.penjelasan === 'string'), String(JSON.stringify(pendapat)).slice(0, 120));
   cek('RF-08 pra-pemrosesan -> ukuran model 224x224', r.data.hasil?.kualitas_foto?.ukuran_model?.[0] === 224, JSON.stringify(r.data.hasil?.kualitas_foto));
   cek('RF-10 kecerahan & kontras dihitung dari foto', typeof r.data.hasil?.kualitas_foto?.kecerahan === 'number' && typeof r.data.hasil?.kualitas_foto?.kontras === 'number');
   cek(
@@ -159,6 +265,8 @@ async function main() {
     String(r.data.hasil?.penyakit)
   );
   const idHasil = r.data.hasil?.id;
+  const penyakitHasil = r.data.hasil?.penyakit;
+  cek('RF-20 scan baru tidak otomatis membuat kode sertifikat', !r.data.hasil?.kode_sertifikat, String(r.data.hasil?.kode_sertifikat));
 
   r = await kirim(B1, '/api/riwayat', { token: tokenA });
   cek('RF-18 riwayat berisi 1 data', r.status === 200 && r.data.riwayat?.length === 1, JSON.stringify(r.data).slice(0, 120));
@@ -214,6 +322,44 @@ async function main() {
   r = await kirim(B1, '/api/profil', { method: 'PUT', body: { nama_peternakan: 'Tanpa Token' } });
   cek('RF-03 simpan profil tanpa token -> 401', r.status === 401, String(r.status));
 
+  r = await kirim(B1, '/api/sertifikat/biaya', { token: tokenA });
+  cek('RF-20 biaya e-sertifikat terbaca', r.status === 200 && Number(r.data.biaya) === 25000, JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/sertifikat', {
+    method: 'POST',
+    token: tokenA,
+    body: {
+      riwayat_id: idHasil,
+      nama_hewan: 'Sapi Uji A-1',
+      umur: '2 tahun',
+      jenis_kelamin: 'betina',
+      tujuan: 'Uji alur e-sertifikat',
+      catatan: 'Data uji otomatis',
+    },
+  });
+  const idSertifikat = r.data.sertifikat?.id;
+  const pesananSertifikat = r.data.pesanan;
+  cek(
+    'RF-20 ajukan e-sertifikat -> 201 menunggu pembayaran',
+    r.status === 201 && r.data.sertifikat?.status === 'menunggu_pembayaran' && !!pesananSertifikat?.kode,
+    JSON.stringify(r.data).slice(0, 200)
+  );
+
+  const konfSert = await kirim(B1, '/api/pembayaran/config', { token: tokenA });
+  if (konfSert.data.gateway === 'simulasi') {
+    r = await kirim(B1, `/api/pembayaran/${pesananSertifikat.kode}/bayar`, { method: 'POST', token: tokenA });
+  } else {
+    r = await tandaiLunas(B1, pesananSertifikat.kode, pesananSertifikat.total);
+  }
+  cek('RF-20 pembayaran e-sertifikat tercatat', r && r.status === 200, JSON.stringify(r?.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/sertifikat/saya', { token: tokenA });
+  cek(
+    'RF-20 pengajuan e-sertifikat muncul di daftar saya',
+    r.status === 200 && r.data.sertifikat?.some((s) => s.id === idSertifikat && s.jenis === 'kesehatan'),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
   r = await kirim(B1, '/api/laporan', {
     method: 'POST',
     token: tokenA,
@@ -227,6 +373,8 @@ async function main() {
   });
   cek('RF-24 kirim laporan wabah -> 201', r.status === 201 && r.data.laporan?.jumlah_sakit === 3, JSON.stringify(r.data).slice(0, 160));
   cek('RF-24 laporan ditandai milik sendiri', r.data.laporan?.milik_sendiri === true);
+  cek('RF-24 laporan baru menunggu validasi admin', r.data.laporan?.status === 'menunggu', String(r.data.laporan?.status));
+  const idLaporan1 = r.data.laporan?.id;
 
   r = await kirim(B1, '/api/laporan', {
     method: 'POST',
@@ -255,8 +403,28 @@ async function main() {
   r = await kirim(B1, '/api/laporan', {});
   cek('RF-24 laporan tanpa token -> 401', r.status === 401, String(r.status));
 
+  r = await kirim(B1, '/api/login', { method: 'POST', body: { email: 'admin@livestockhealth.id', password: 'admin123' } });
+  cek('RF-38 login akun admin demo -> 200', r.status === 200 && !!r.data.token, String(r.status));
+  const tokenAdmin = r.data.token;
+
+  r = await kirim(B1, `/api/admin/laporan/${idLaporan1}/verifikasi`, {
+    method: 'POST',
+    token: tokenAdmin,
+    body: { keputusan: 'valid', catatan: 'Laporan uji valid' },
+  });
+  cek('RF-24 admin memvalidasi laporan', r.status === 200 && r.data.laporan?.status === 'valid', JSON.stringify(r.data).slice(0, 160));
+
   r = await kirim(B1, '/api/token/paket', { token: tokenA });
   cek('RF-27 daftar paket token -> 200', r.status === 200 && r.data.paket?.length >= 3, String(r.status));
+  cek('RF-28 daftar paket memuat biaya layanan', r.data.biaya_layanan === 2500, String(r.data.biaya_layanan));
+
+  r = await kirim(B1, '/api/pembayaran/config', { token: tokenA });
+  const modeGateway = r.status === 200 ? r.data.gateway : 'simulasi';
+  cek(
+    'RF-28 status gateway pembayaran terbaca',
+    r.status === 200 && ['simulasi', 'midtrans'].includes(modeGateway),
+    JSON.stringify(r.data)
+  );
 
   r = await kirim(B1, '/api/token/tukar', { method: 'POST', token: tokenA, body: { kode: 'KODE-PALSU' } });
   cek('RF-27 kode token tidak dikenal -> 404', r.status === 404, String(r.status));
@@ -268,27 +436,312 @@ async function main() {
   cek('RF-27 kode yang sama tidak bisa dipakai dua kali -> 409', r.status === 409, String(r.status));
 
   r = await kirim(B1, '/api/token/transaksi', { token: tokenA });
-  cek('RF-27 riwayat penukaran tercatat', r.status === 200 && r.data.transaksi?.length === 1, JSON.stringify(r.data).slice(0, 120));
+  cek('RF-29 riwayat transaksi tercatat', r.status === 200 && r.data.transaksi?.length === 1, JSON.stringify(r.data).slice(0, 120));
+
+  r = await kirim(B1, '/api/pembayaran', { method: 'POST', token: tokenA, body: { paket: 'tidak-ada', metode: 'qris' } });
+  cek('RF-28 paket pembayaran tidak dikenal -> 400', r.status === 400, String(r.status));
+
+  let pesanan = null;
+
+  if (modeGateway === 'simulasi') {
+    r = await kirim(B1, '/api/pembayaran', { method: 'POST', token: tokenA, body: { paket: 'hemat-3', metode: 'tunai' } });
+    cek('RF-28 metode pembayaran tidak dikenal -> 400', r.status === 400, String(r.status));
+
+    r = await kirim(B1, '/api/pembayaran', { method: 'POST', token: tokenA, body: { paket: 'hemat-3', metode: 'qris' } });
+    pesanan = r.data.pesanan;
+    cek(
+      'RF-28 pesanan dibuat dengan biaya layanan',
+      r.status === 201 && pesanan?.total === 17500 && pesanan?.biaya_layanan === 2500,
+      JSON.stringify(r.data).slice(0, 160)
+    );
+    cek('RF-28 pesanan memakai gateway simulasi', pesanan?.gateway === 'simulasi', String(pesanan?.gateway));
+    cek('RF-28 pesanan memuat metode pembayaran', pesanan?.metode_label === 'QRIS', String(pesanan?.metode_label));
+
+    r = await kirim(B1, `/api/pembayaran/${pesanan?.kode}`, {});
+    cek('RF-28 pesanan tanpa login -> 401', r.status === 401, String(r.status));
+
+    r = await kirim(B1, '/api/me', { token: tokenA });
+    const kuotaSebelumBayar = r.data.sisa_scan;
+
+    r = await kirim(B1, `/api/pembayaran/${pesanan?.kode}/bayar`, { method: 'POST', token: tokenA });
+    cek(
+      'RF-30 pembayaran menambah kuota otomatis',
+      r.status === 200 && r.data.pesanan?.status === 'dibayar' && r.data.sisa_scan === kuotaSebelumBayar + 3,
+      JSON.stringify(r.data).slice(0, 160)
+    );
+
+    r = await kirim(B1, `/api/pembayaran/${pesanan?.kode}/bayar`, { method: 'POST', token: tokenA });
+    cek('RF-30 pembayaran ganda ditolak -> 409', r.status === 409, String(r.status));
+
+    r = await kirim(B1, '/api/token/transaksi', { token: tokenA });
+    cek(
+      'RF-30 transaksi pembelian tercatat',
+      r.status === 200 && r.data.transaksi?.some((t) => t.kode === pesanan?.kode),
+      JSON.stringify(r.data).slice(0, 160)
+    );
+  } else {
+    catatan.push('  LEWAT uji pembayaran simulasi (gateway Midtrans aktif)');
+  }
 
   r = await kirim(B1, '/api/token/tukar', { method: 'POST', body: { kode: 'LHS-DEMO-3' } });
   cek('RF-27 tukar token tanpa login -> 401', r.status === 401, String(r.status));
 
   const emailB = emailUnik();
-  const rb = await kirim(B1, '/api/register', { method: 'POST', body: { nama: 'Siti Ternak', email: emailB, password: 'rahasia123' } });
-  r = await kirim(B1, '/api/riwayat', { token: rb.data.token });
+  const hasilB = await daftarTerverifikasi(B1, 'Siti Ternak', emailB);
+  cek('RF-01 registrasi akun dokter potensial -> 201', hasilB.reg.status === 201, JSON.stringify(hasilB.reg.data).slice(0, 160));
+  cek('RF-01 verifikasi OTP dokter potensial -> 200', hasilB.ver.status === 200 && !!hasilB.ver.data.token, JSON.stringify(hasilB.ver.data).slice(0, 160));
+  const tokenB = hasilB.ver.data.token;
+  r = await kirim(B1, `/api/pembayaran/${pesanan?.kode || 'INV-PALSU'}`, { token: tokenB });
+  cek('RF-28 pesanan bukan milik pengguna -> 404', r.status === 404, String(r.status));
+  r = await kirim(B1, '/api/riwayat', { token: tokenB });
   cek('RF-18 pengguna lain tidak melihat riwayat orang lain', r.data.riwayat?.length === 0, String(r.data.riwayat?.length));
+
+  r = await kirim(B1, '/api/sertifikat/LHS-PALSU123', {});
+  cek('RF-23 kode sertifikat palsu -> 404', r.status === 404, String(r.status));
+
+  r = await kirim(B1, '/api/sertifikat/LHS-XX', {});
+  cek('RF-23 format kode tidak valid -> 400', r.status === 400, String(r.status));
+
+  r = await kirim(B1, '/api/laporan', {
+    method: 'POST',
+    token: tokenA,
+    body: {
+      spesies: 'sapi',
+      penyakit: 'Penyakit Mulut dan Kuku (PMK)',
+      jumlah_sakit: 2,
+      kecamatan: 'Kec. Cibiru',
+      lat: -6.9251,
+      lng: 107.7188,
+    },
+  });
+  cek('RF-19 laporan dengan titik lokasi -> 201', r.status === 201 && r.data.laporan?.lat === -6.9251, JSON.stringify(r.data).slice(0, 160));
+  const idLaporan2 = r.data.laporan?.id;
+
+  r = await kirim(B1, `/api/admin/laporan/${idLaporan2}/verifikasi`, {
+    method: 'POST',
+    token: tokenAdmin,
+    body: { keputusan: 'valid', catatan: 'Titik lokasi uji valid' },
+  });
+  cek('RF-19 admin memvalidasi laporan bertitik', r.status === 200 && r.data.laporan?.status === 'valid', JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/peta/sebaran', { token: tokenA });
+  cek('RF-19 peta memuat titik lokasi', r.status === 200 && r.data.titik?.some((t) => Math.abs(t.lat + 6.9251) < 0.001), JSON.stringify(r.data.titik || []).slice(0, 160));
+  cek('RF-19 wilayah teragregasi per kecamatan', r.data.wilayah?.some((w) => w.kecamatan === 'Kec. Cibiru'), JSON.stringify(r.data.wilayah || []).slice(0, 160));
+
+  r = await kirim(B1, '/api/peta/sebaran', {});
+  cek('RF-19 peta tanpa login -> 401', r.status === 401, String(r.status));
+
+  r = await kirim(B1, '/api/laporan', {
+    method: 'POST',
+    token: tokenA,
+    body: { spesies: 'sapi', penyakit: 'PMK', jumlah_sakit: 1, kecamatan: 'Kec. Cibiru', lat: 200, lng: 107 },
+  });
+  cek('RF-19 lintang tidak valid -> 400', r.status === 400, String(r.status));
+
+  r = await kirim(B1, '/api/wabah/sekitar', { token: tokenA });
+  cek(
+    'RF-25 peringatan wabah di sekitar alamat',
+    r.status === 200 && r.data.dasar === 'alamat' && r.data.jumlah >= 1,
+    JSON.stringify(r.data).slice(0, 160)
+  );
+  cek('RF-25 wilayah peringatan terbaca dari profil', /cibiru/i.test(r.data.kata_kunci || ''), String(r.data.kata_kunci));
+
+  let fdDokter = new FormData();
+  fdDokter.append('nomor_str', 'STR-UJI-2026');
+  fdDokter.append('wilayah', 'Kota Bandung');
+  fdDokter.append('berkas', fotoJpeg('str.jpg'));
+  r = await kirim(B1, '/api/dokter/daftar', { method: 'POST', token: tokenB, form: fdDokter });
+  cek('RF-04 pengajuan dokter -> 201 menunggu', r.status === 201 && r.data.dokter?.status === 'menunggu', JSON.stringify(r.data).slice(0, 160));
+
+  fdDokter = new FormData();
+  fdDokter.append('nomor_str', 'STR-UJI-2026');
+  fdDokter.append('wilayah', 'Kota Bandung');
+  fdDokter.append('berkas', fotoJpeg('str.jpg'));
+  r = await kirim(B1, '/api/dokter/daftar', { method: 'POST', token: tokenB, form: fdDokter });
+  cek('RF-04 pengajuan ganda ditolak -> 409', r.status === 409, String(r.status));
+
+  fdDokter = new FormData();
+  fdDokter.append('nomor_str', 'STR-UJI-2026');
+  fdDokter.append('wilayah', 'Kota Bandung');
+  fdDokter.append('berkas', fotoTxt());
+  r = await kirim(B1, '/api/dokter/daftar', { method: 'POST', token: tokenA, form: fdDokter });
+  cek('RF-04 berkas STR bukan gambar/PDF -> 400', r.status === 400, String(r.status));
+
+  r = await kirim(B1, '/api/admin/ringkasan', { token: tokenAdmin });
+  cek('RF-38 ringkasan admin berisi data nyata', r.status === 200 && r.data.pengguna?.total >= 3 && r.data.scan?.total >= 3, JSON.stringify(r.data).slice(0, 160));
+  cek(
+    'RF-30 ringkasan admin memuat pendapatan',
+    modeGateway === 'simulasi' ? Number(r.data.pendapatan) >= 17500 : Number(r.data.pendapatan) >= 0,
+    String(r.data.pendapatan)
+  );
+  cek('RF-38 ringkasan memuat pemeriksaan terbaru', Array.isArray(r.data.terbaru) && r.data.terbaru.length >= 3, JSON.stringify(r.data.terbaru || []).slice(0, 160));
+
+  r = await kirim(B1, '/api/admin/ringkasan', { token: tokenA });
+  cek('RF-38 ringkasan bukan untuk peternak -> 403', r.status === 403, String(r.status));
+
+  r = await kirim(B1, '/api/admin/dokter?status=menunggu', { token: tokenAdmin });
+  const calonDokter = (r.data.dokter || []).find((d) => d.email === emailB);
+  cek('RF-39 admin melihat pengajuan dokter', Boolean(calonDokter) && calonDokter.ada_berkas === true, JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, `/api/admin/dokter/${calonDokter?.user_id}/berkas`, { token: tokenAdmin });
+  cek('RF-39 admin bisa membuka berkas STR', r.status === 200, String(r.status));
+
+  r = await kirim(B1, `/api/admin/dokter/${calonDokter?.user_id}/verifikasi`, {
+    method: 'POST',
+    token: tokenAdmin,
+    body: { keputusan: 'terima', catatan: 'Berkas lengkap' },
+  });
+  cek('RF-39 verifikasi dokter -> terverifikasi', r.status === 200 && r.data.dokter?.status === 'terverifikasi', JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/me', { token: tokenB });
+  cek('RF-04 peran berubah menjadi dokter setelah verifikasi', r.data.peran === 'dokter', String(r.data.peran));
+  const idB = r.data.id;
+
+  r = await kirim(B1, '/api/dokter/jadwal', { method: 'PUT', token: tokenB, body: { hari: 'Senin-Jumat', jam: '08.00-16.00' } });
+  cek(
+    'RF-35 dokter mengatur jadwal praktik',
+    r.status === 200 && r.data.dokter?.jadwal_hari === 'Senin-Jumat' && r.data.dokter?.jadwal_jam === '08.00-16.00',
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/me', { token: tokenB });
+  cek('RF-35 jadwal tersimpan di profil dokter', r.data.dokter?.jadwal === 'Senin-Jumat, 08.00-16.00', JSON.stringify(r.data.dokter).slice(0, 160));
+
+  r = await kirim(B1, '/api/dokter/jadwal', { method: 'PUT', token: tokenB, body: { hari: 'Senin', jam: '' } });
+  cek('RF-35 jadwal tidak lengkap -> 400', r.status === 400, String(r.status));
+
+  r = await kirim(B1, '/api/dokter/jadwal', { method: 'PUT', token: tokenA, body: { hari: 'Senin-Jumat', jam: '08.00-16.00' } });
+  cek('RF-35 jadwal hanya untuk dokter -> 403', r.status === 403, String(r.status));
+
+  r = await kirim(B1, '/api/dokter/tersedia', { token: tokenA });
+  cek(
+    'RF-35 dokter dan jadwal tampil untuk peternak',
+    r.status === 200 && r.data.dokter?.some((d) => d.id === idB && d.jadwal.includes('08.00-16.00')),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/admin/pengguna?q=Siti', { token: tokenAdmin });
+  cek('RF-39 pencarian pengguna di admin', r.status === 200 && r.data.pengguna?.some((u) => u.email === emailB), JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/sertifikat/antrean', { token: tokenB });
+  cek(
+    'RF-22 dokter melihat antrean validasi sertifikat',
+    r.status === 200 && r.data.sertifikat?.some((s) => s.id === idSertifikat && s.status === 'menunggu_validasi'),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, `/api/sertifikat/${idSertifikat}/validasi`, {
+    method: 'POST',
+    token: tokenB,
+    body: { keputusan: 'terima', catatan: 'Hasil scan sesuai, sertifikat disetujui.' },
+  });
+  const kodeSertifikat = r.data.sertifikat?.kode;
+  cek(
+    'RF-22 dokter memvalidasi e-sertifikat -> kode terbit',
+    r.status === 200 && r.data.sertifikat?.status === 'disetujui' && /^LHS-[A-Z0-9]+$/.test(String(kodeSertifikat)),
+    JSON.stringify(r.data).slice(0, 200)
+  );
+
+  r = await kirim(B1, `/api/sertifikat/${kodeSertifikat}`, {});
+  cek(
+    'RF-23 e-sertifikat bisa diverifikasi publik',
+    r.status === 200 && r.data.sertifikat?.kode === kodeSertifikat && r.data.sertifikat?.penyakit === penyakitHasil,
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/sertifikat/saya', { token: tokenA });
+  cek(
+    'RF-21 sertifikat saya memuat e-sertifikat disetujui',
+    r.status === 200 && r.data.sertifikat?.some((s) => s.id === idSertifikat && s.status === 'disetujui'),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/konsultasi', {
+    method: 'POST',
+    token: tokenA,
+    body: { dokter_id: idB, topik: 'Sapi demam sejak dua hari', riwayat_id: idHasil },
+  });
+  cek(
+    'RF-31 ajukan konsultasi berbayar -> 201 menunggu pembayaran',
+    r.status === 201 && r.data.konsultasi?.status === 'menunggu_pembayaran' && r.data.konsultasi?.dokter_id === idB,
+    JSON.stringify(r.data).slice(0, 200)
+  );
+  const idKonsul = r.data.konsultasi?.id;
+  const pesananKonsul = r.data.pesanan;
+
+  if (konfSert.data.gateway === 'simulasi') {
+    r = await kirim(B1, `/api/pembayaran/${pesananKonsul.kode}/bayar`, { method: 'POST', token: tokenA });
+  } else {
+    r = await tandaiLunas(B1, pesananKonsul.kode, pesananKonsul.total);
+  }
+  cek('RF-31 pembayaran konsultasi tercatat', r && r.status === 200, JSON.stringify(r?.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/konsultasi', { token: tokenB });
+  cek('RF-32 dokter melihat konsultasi berbayar', r.status === 200 && r.data.konsultasi?.some((k) => k.id === idKonsul), JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}`, { token: tokenB });
+  cek('RF-32 konsultasi sudah ditugaskan ke dokter', r.status === 200 && r.data.konsultasi?.dokter_id === idB && r.data.konsultasi?.status === 'menunggu', JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}/pesan`, { method: 'POST', token: tokenB, body: { isi: 'Pisahkan sapi dari kandang lain.' } });
+  cek('RF-33 dokter mengirim balasan -> 201', r.status === 201, String(r.status));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}`, { token: tokenA });
+  cek('RF-33 peternak membaca balasan dokter', r.status === 200 && r.data.konsultasi?.pesan?.length === 1, JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}`, {});
+  cek('RF-33 percakapan tanpa login -> 401', r.status === 401, String(r.status));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}/pesan`, { method: 'POST', token: tokenA, body: { isi: 'Baik, terima kasih dok.' } });
+  cek('RF-33 peternak membalas -> 201', r.status === 201, String(r.status));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}/selesai`, { method: 'POST', token: tokenB });
+  cek('RF-34 dokter menutup konsultasi -> 200', r.status === 200, String(r.status));
+
+  r = await kirim(B1, `/api/konsultasi/${idKonsul}/pesan`, { method: 'POST', token: tokenA, body: { isi: 'Masih mau tanya' } });
+  cek('RF-34 pesan setelah ditutup -> 409', r.status === 409, String(r.status));
+
+  r = await kirim(B1, '/api/dokter/riwayat', { token: tokenB });
+  cek(
+    'RF-36 riwayat jawaban dokter memuat konsultasi selesai',
+    r.status === 200 && r.data.riwayat?.some((k) => k.id === idKonsul),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/dokter/aktivitas', { token: tokenB });
+  cek(
+    'RF-37 rekap aktivitas dokter terisi',
+    r.status === 200 && r.data.aktivitas?.selesai >= 1 && r.data.aktivitas?.pesan >= 1,
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/dokter/aktivitas', { token: tokenA });
+  cek('RF-37 aktivitas hanya untuk dokter -> 403', r.status === 403, String(r.status));
+
+  r = await kirim(B1, '/api/admin/dokter?status=terverifikasi', { token: tokenAdmin });
+  cek(
+    'RF-37 admin melihat rekap dokter terverifikasi',
+    r.status === 200 && r.data.dokter?.some((d) => d.user_id === idB && d.selesai >= 1),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  for (const berkas of ['peta.html', 'konsultasi.html', 'sertifikat.html', 'admin.html', 'token.html', 'bayar.html']) {
+    const h = await fetch(`${B1}/${berkas}`);
+    cek(`Halaman ${berkas} tersaji`, h.status === 200, String(h.status));
+  }
 
   const anakUji = angkatBackendUji();
   try {
     if (await tungguBackend(B2)) {
       const emailC = emailUnik();
-      const rc = await kirim(B2, '/api/register', { method: 'POST', body: { nama: 'Andi Uji', email: emailC, password: 'rahasia123' } });
+      const hasilC = await daftarTerverifikasi(B2, 'Andi Uji', emailC);
+      cek('Backend uji: registrasi OTP -> 201', hasilC.reg.status === 201, String(hasilC.reg.status));
+      cek('Backend uji: verifikasi OTP -> 200', hasilC.ver.status === 200 && !!hasilC.ver.data.token, String(hasilC.ver.status));
       form = new FormData();
       form.append('spesies', 'sapi');
       form.append('gambar', fotoJpeg());
-      r = await kirim(B2, '/api/scan', { method: 'POST', token: rc.data.token, form });
+      r = await kirim(B2, '/api/scan', { method: 'POST', token: hasilC.ver.data.token, form });
       cek('Flask mati -> 502', r.status === 502, String(r.status));
-      const me = await kirim(B2, '/api/me', { token: rc.data.token });
+      const me = await kirim(B2, '/api/me', { token: hasilC.ver.data.token });
       cek('Flask mati -> kuota tetap 3', me.data.sisa_scan === 3, String(me.data.sisa_scan));
     } else {
       catatan.push(`  LEWAT uji Flask-mati (backend uji di ${B2} gagal diangkat)`);
@@ -299,6 +752,8 @@ async function main() {
 
   const html = await fetch(B1 + '/login.html');
   cek('Frontend login.html tersaji dari backend', html.status === 200, String(html.status));
+
+  await bersihkanAkun([emailA, emailB]);
 
   console.log(catatan.join('\n'));
   console.log(`\nRingkasan: ${lulus} lulus, ${gagal} gagal, dari ${lulus + gagal} pemeriksaan.`);

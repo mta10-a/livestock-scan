@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin - LivestockHealth Scan</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="bilah-atas">
+      <span class="logo" data-logo></span>
+      <span class="kunci-bilah">
+        <span class="nama-merek">Dashboard Admin</span>
+        <span class="sub" id="badge-admin">Memuat…</span>
+      </span>
+      <span class="spacer"></span>
+      <a class="tombol mini polos" href="beranda.html">Beranda</a>
+    </header>
+
+    <main class="konten" id="konten">
+      <div class="memuat">
+        <div class="spinner"></div>
+        <p class="sedang teks-redup">Memeriksa akses…</p>
+      </div>
+    </main>
+
+    <div id="nav-bawah"></div>
+  </div>
+
+  <script src="app.js"></script>
+  <script>
+    pasangLogo();
+    pasangNavBawah('admin');
+
+    const labelPeran = { peternak: 'abu', dokter: 'hijau', admin: 'kuning' };
+    const labelLaporan = {
+      menunggu: ['kuning', 'menunggu validasi'],
+      valid: ['hijau', 'valid'],
+      ditolak: ['merah', 'ditolak'],
+    };
+    let penggunaTersimpan = {};
+
+    function statKotak(angka, ket) {
+      return `<div class="stat-kotak"><div class="stat-angka">${esc(angka)}</div><div class="stat-ket">${esc(ket)}</div></div>`;
+    }
+
+    function kartuDokter(d) {
+      return `<div class="baris" style="flex-wrap:wrap">
+        <span class="baris-utama" style="flex:1 1 200px">
+          <span class="baris-judul">${esc(d.nama)}</span>
+          <span class="baris-meta">${esc(d.email)} · STR ${esc(d.nomor_str)}</span>
+          <span class="baris-meta">${esc(d.wilayah || 'Wilayah belum diisi')} · diajukan ${esc(formatTanggal(d.dibuat))}</span>
+        </span>
+        <span style="display:flex;gap:8px;flex-wrap:wrap">
+          ${d.ada_berkas ? `<a class="tombol mini garis" href="/api/admin/dokter/${Number(d.user_id)}/berkas" target="_blank" rel="noopener">Berkas</a>` : ''}
+          <button class="tombol mini" type="button" data-terima="${Number(d.user_id)}">Terima</button>
+          <button class="tombol mini polos" type="button" data-tolak="${Number(d.user_id)}">Tolak</button>
+        </span>
+      </div>`;
+    }
+
+    function barisPengguna(u) {
+      const peran = u.peran === 'dokter' && u.status_dokter === 'menunggu' ? 'peternak' : u.peran;
+      return `<div class="baris" style="flex-wrap:wrap">
+        <span class="baris-utama" style="flex:1 1 220px">
+          <span class="baris-judul">${esc(u.nama)}</span>
+          <span class="baris-meta">${esc(u.email)} · ${Number(u.total_scan)} scan · ${Number(u.sisa_scan)} kuota</span>
+          <span class="baris-meta">${u.status === 'menunggu' ? 'Belum verifikasi OTP' : 'Aktif'} · ${esc(formatTanggal(u.created_at))}</span>
+        </span>
+        <span style="display:flex;align-items:center;gap:8px">
+          <span class="pil ${u.status === 'menunggu' ? 'kuning' : (labelPeran[peran] || 'abu')}">${esc(u.status === 'menunggu' ? 'menunggu' : peran)}</span>
+          <button class="tombol mini polos" type="button" data-ubah-pengguna="${Number(u.id)}">Ubah</button>
+        </span>
+      </div>`;
+    }
+
+    async function verifikasi(userId, keputusan) {
+      try {
+        const hasil = await api('/api/admin/dokter/' + userId + '/verifikasi', {
+          method: 'POST',
+          body: {
+            keputusan,
+            catatan: keputusan === 'tolak' ? 'Ditolak admin, berkas belum sesuai.' : '',
+          },
+        });
+        toast(hasil.pesan);
+        await muatDokter();
+        await muatRingkasan();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function muatDokter() {
+      const wadah = el('daftar-dokter');
+      if (!wadah) return;
+      try {
+        const { dokter } = await api('/api/admin/dokter?status=menunggu');
+        wadah.innerHTML = dokter.length
+          ? `<div class="grup">${dokter.map(kartuDokter).join('')}</div>`
+          : `<div class="kosong">
+               <span class="lingkaran" data-ikon="dokter"></span>
+               <p>Tidak ada pengajuan dokter yang menunggu. Pengajuan baru akan muncul di sini.</p>
+             </div>`;
+        wadah.querySelectorAll('[data-terima]').forEach((b) => {
+          b.onclick = () => verifikasi(b.dataset.terima, 'terima');
+        });
+        wadah.querySelectorAll('[data-tolak]').forEach((b) => {
+          b.onclick = () => verifikasi(b.dataset.tolak, 'tolak');
+        });
+        pasangIkon();
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    function kartuDokterAktif(d) {
+      return `<div class="baris" style="flex-wrap:wrap">
+        <span class="baris-utama" style="flex:1 1 220px">
+          <span class="baris-judul">${esc(d.nama)}</span>
+          <span class="baris-meta">STR ${esc(d.nomor_str)} · ${esc(d.wilayah || 'Wilayah belum diisi')}</span>
+          <span class="baris-meta">${d.jadwal ? 'Jadwal ' + esc(d.jadwal) : 'Jadwal belum diatur'}</span>
+        </span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap">
+          <span class="pil hijau">${Number(d.selesai)} selesai</span>
+          <span class="pil abu">${Number(d.aktif)} berjalan</span>
+          <span class="pil abu">${Number(d.pesan)} pesan</span>
+        </span>
+      </div>`;
+    }
+
+    async function muatDokterAktif() {
+      const wadah = el('daftar-dokter-aktif');
+      if (!wadah) return;
+      try {
+        const { dokter } = await api('/api/admin/dokter?status=terverifikasi');
+        wadah.innerHTML = dokter.length
+          ? `<div class="grup">${dokter.map(kartuDokterAktif).join('')}</div>`
+          : `<div class="kosong">
+               <span class="lingkaran" data-ikon="dokter"></span>
+               <p>Belum ada dokter terverifikasi.</p>
+             </div>`;
+        pasangIkon();
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    async function muatPengguna(q = '') {
+      const wadah = el('daftar-pengguna');
+      if (!wadah) return;
+      try {
+        const { pengguna } = await api('/api/admin/pengguna?q=' + encodeURIComponent(q));
+        penggunaTersimpan = Object.fromEntries(pengguna.map((u) => [Number(u.id), u]));
+        wadah.innerHTML = pengguna.length
+          ? `<div class="grup">${pengguna.map(barisPengguna).join('')}</div>`
+          : `<p class="pesan">Tidak ada pengguna yang cocok.</p>`;
+        wadah.querySelectorAll('[data-ubah-pengguna]').forEach((b) => {
+          b.onclick = () => isiFormPengguna(penggunaTersimpan[Number(b.dataset.ubahPengguna)]);
+        });
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    function isiFormPengguna(u) {
+      if (!u) return;
+      el('ubah-id').value = Number(u.id);
+      el('ubah-nama').value = u.nama;
+      el('ubah-email').value = u.email;
+      el('ubah-peran').value = u.peran;
+      el('ubah-status').value = u.status || 'aktif';
+      el('ubah-no-hp').value = u.no_hp || '';
+      el('ubah-kuota').value = Number(u.sisa_scan);
+      setPesan('pesan-ubah', '');
+      el('form-ubah-pengguna').hidden = false;
+      el('form-ubah-pengguna').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    async function simpanPengguna(ev) {
+      ev.preventDefault();
+      setPesan('pesan-ubah', '');
+      const id = el('ubah-id').value;
+      if (!id) return;
+      try {
+        const hasil = await api('/api/admin/pengguna/' + Number(id), {
+          method: 'PUT',
+          body: {
+            nama: el('ubah-nama').value.trim(),
+            email: el('ubah-email').value.trim(),
+            peran: el('ubah-peran').value,
+            status: el('ubah-status').value,
+            no_hp: el('ubah-no-hp').value.trim(),
+            sisa_scan: el('ubah-kuota').value,
+          },
+        });
+        toast(hasil.pesan);
+        el('form-ubah-pengguna').hidden = true;
+        await muatPengguna(el('cari') ? el('cari').value.trim() : '');
+        await muatRingkasan();
+      } catch (err) {
+        setPesan('pesan-ubah', err.message);
+      }
+    }
+
+    function kartuLaporan(l) {
+      const info = labelLaporan[l.status] || ['abu', l.status];
+      const aksi = l.status === 'menunggu'
+        ? `<div style="width:100%;margin-top:8px">
+             <textarea id="catatan-laporan-${Number(l.id)}" maxlength="300" placeholder="Catatan verifikasi (wajib bila menolak)"></textarea>
+             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+               <button class="tombol mini" type="button" data-laporan="${Number(l.id)}" data-keputusan="valid">Validasi</button>
+               <button class="tombol mini polos" type="button" data-laporan="${Number(l.id)}" data-keputusan="ditolak">Tolak</button>
+             </div>
+           </div>`
+        : l.catatan_admin
+          ? `<span class="kecil teks-redup" style="width:100%;margin-top:6px">Catatan: ${esc(l.catatan_admin)}</span>`
+          : '';
+      return `<div class="baris" style="flex-wrap:wrap">
+        <span class="baris-utama" style="flex:1 1 220px">
+          <span class="baris-judul">${esc(l.penyakit)}</span>
+          <span class="baris-meta">${esc(spesiesInfo(l.spesies).nama)} · ${Number(l.jumlah_sakit)} ekor · ${esc(l.kecamatan)} · ${esc(l.nama)}</span>
+          <span class="baris-meta">${esc(formatTanggal(l.created_at))}${l.verifikator ? ' · diverifikasi ' + esc(l.verifikator) : ''}</span>
+        </span>
+        <span class="pil ${info[0]}">${esc(info[1])}</span>
+        ${aksi}
+      </div>`;
+    }
+
+    async function verifikasiLaporan(id, keputusan) {
+      const catatan = el('catatan-laporan-' + Number(id)) ? el('catatan-laporan-' + Number(id)).value.trim() : '';
+      try {
+        const hasil = await api('/api/admin/laporan/' + Number(id) + '/verifikasi', {
+          method: 'POST',
+          body: { keputusan, catatan },
+        });
+        toast(hasil.pesan);
+        await muatLaporan();
+        await muatRingkasan();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function muatLaporan() {
+      const wadah = el('daftar-laporan');
+      if (!wadah) return;
+      try {
+        const { laporan } = await api('/api/admin/laporan');
+        wadah.innerHTML = laporan.length
+          ? `<div class="grup">${laporan.slice(0, 20).map(kartuLaporan).join('')}</div>`
+          : `<p class="pesan">Belum ada laporan wabah.</p>`;
+        wadah.querySelectorAll('[data-laporan]').forEach((b) => {
+          b.onclick = () => verifikasiLaporan(b.dataset.laporan, b.dataset.keputusan);
+        });
+        pasangIkon();
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    async function muatRingkasan() {
+      const wadah = el('stat-admin');
+      if (!wadah) return;
+      try {
+        const r = await api('/api/admin/ringkasan');
+        wadah.innerHTML = [
+          statKotak(r.pengguna.total, `Pengguna · ${r.pengguna.dokter} dokter`),
+          statKotak(r.scan.total, `Scan · ${r.scan.tujuh_hari} minggu ini`),
+          statKotak(r.laporan.total, `Laporan · ${r.laporan.menunggu || 0} menunggu`),
+          statKotak(r.konsultasi.menunggu, 'Konsultasi menunggu'),
+          statKotak(r.dokter_menunggu, 'Dokter belum diverifikasi'),
+          statKotak(r.sertifikat ? r.sertifikat.menunggu : 0, 'Sertifikat menunggu'),
+          statKotak(r.token_terjual, `Token masuk · pendapatan ${rupiah(r.pendapatan)}`),
+        ].join('');
+
+        el('penyakit-teratas').innerHTML = r.penyakit_teratas.length
+          ? r.penyakit_teratas.map((p) => `
+              <div class="baris-antara" style="padding:7px 0">
+                <span class="sedang">${esc(p.penyakit)}</span>
+                <span class="pil abu">${Number(p.jumlah)}</span>
+              </div>`).join('')
+          : '<p class="kecil teks-redup">Belum ada hasil scan.</p>';
+
+        el('badge-admin').textContent = `${r.pengguna.total} pengguna`;
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    function resetFormPenyakit() {
+      el('penyakit-id').value = '';
+      el('penyakit-nama').value = '';
+      el('penyakit-medis').value = '';
+      el('penyakit-herbal').value = '';
+      el('penyakit-sumber').value = '';
+      el('penyakit-gejala').value = '';
+      el('penyakit-aktif').checked = true;
+      setPesan('pesan-penyakit', '');
+      el('form-penyakit').hidden = false;
+      el('form-penyakit').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function isiFormPenyakit(p) {
+      el('penyakit-id').value = Number(p.id);
+      el('penyakit-nama').value = p.nama;
+      el('penyakit-medis').value = (p.medis || []).join('\n');
+      el('penyakit-herbal').value = (p.herbal || []).join('\n');
+      el('penyakit-sumber').value = p.sumber || '';
+      el('penyakit-gejala').value = p.gejala || '';
+      el('penyakit-aktif').checked = Boolean(p.aktif);
+      setPesan('pesan-penyakit', '');
+      el('form-penyakit').hidden = false;
+      el('form-penyakit').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    async function simpanPenyakit(ev) {
+      ev.preventDefault();
+      setPesan('pesan-penyakit', '');
+      const id = el('penyakit-id').value;
+      const medis = el('penyakit-medis').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      const herbal = el('penyakit-herbal').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      try {
+        const hasil = await api('/api/admin/penyakit' + (id ? '/' + Number(id) : ''), {
+          method: id ? 'PUT' : 'POST',
+          body: {
+            nama: el('penyakit-nama').value.trim(),
+            medis,
+            herbal,
+            sumber: el('penyakit-sumber').value.trim(),
+            gejala: el('penyakit-gejala').value.trim(),
+            aktif: el('penyakit-aktif').checked,
+          },
+        });
+        toast(hasil.pesan);
+        el('form-penyakit').hidden = true;
+        await muatPenyakit();
+      } catch (err) {
+        setPesan('pesan-penyakit', err.message);
+      }
+    }
+
+    async function muatPenyakit() {
+      const wadah = el('daftar-penyakit');
+      if (!wadah) return;
+      try {
+        const { penyakit } = await api('/api/admin/penyakit');
+        wadah.innerHTML = penyakit.length
+          ? `<div class="grup">${penyakit.map((p) => `
+              <div class="baris" style="flex-wrap:wrap">
+                <span class="baris-utama" style="flex:1 1 220px">
+                  <span class="baris-judul">${esc(p.nama)}</span>
+                  <span class="baris-meta">${p.medis.length} rekomendasi medis · ${p.herbal.length} herbal</span>
+                </span>
+                <span class="pil ${p.aktif ? 'hijau' : 'abu'}">${p.aktif ? 'aktif' : 'nonaktif'}</span>
+                <button class="tombol mini polos" type="button" data-penyakit="${Number(p.id)}">Ubah</button>
+              </div>`).join('')}</div>`
+          : `<p class="pesan">Belum ada data penyakit.</p>`;
+        const peta = Object.fromEntries(penyakit.map((p) => [Number(p.id), p]));
+        wadah.querySelectorAll('[data-penyakit]').forEach((b) => {
+          b.onclick = () => isiFormPenyakit(peta[Number(b.dataset.penyakit)]);
+        });
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    async function muatTarif() {
+      const wadah = el('daftar-tarif');
+      if (!wadah) return;
+      try {
+        const { tarif } = await api('/api/admin/tarif');
+        wadah.innerHTML = tarif.length
+          ? `<div class="grup">${tarif.map((t) => `
+              <div class="baris" style="flex-wrap:wrap">
+                <span class="baris-utama" style="flex:1 1 220px">
+                  <span class="baris-judul">${esc(t.keterangan || t.kunci)}</span>
+                  <span class="baris-meta">${esc(t.kunci)}</span>
+                </span>
+                <input id="tarif-${esc(t.kunci)}" type="number" min="0" max="10000000" step="500" value="${Number(t.nilai)}" style="max-width:150px" />
+                <button class="tombol mini" type="button" data-tarif="${esc(t.kunci)}">Simpan</button>
+              </div>`).join('')}</div>`
+          : `<p class="pesan">Belum ada tarif.</p>`;
+        wadah.querySelectorAll('[data-tarif]').forEach((b) => {
+          b.onclick = async () => {
+            try {
+              const hasil = await api('/api/admin/tarif/' + encodeURIComponent(b.dataset.tarif), {
+                method: 'PUT',
+                body: { nilai: el('tarif-' + b.dataset.tarif).value },
+              });
+              toast(hasil.pesan);
+              await muatTarif();
+            } catch (err) {
+              toast(err.message);
+            }
+          };
+        });
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    async function muatTransaksi() {
+      const wadah = el('daftar-transaksi');
+      if (!wadah) return;
+      try {
+        const { transaksi, total_pendapatan } = await api('/api/admin/transaksi');
+        el('badge-transaksi').textContent = 'Pendapatan ' + rupiah(total_pendapatan);
+        wadah.innerHTML = transaksi.length
+          ? `<div class="grup">${transaksi.slice(0, 20).map((t) => `
+              <div class="baris" style="flex-wrap:wrap">
+                <span class="baris-utama" style="flex:1 1 220px">
+                  <span class="baris-judul">${esc(t.nama_paket)} · ${esc(t.nama)}</span>
+                  <span class="baris-meta">${esc(t.kode)} · ${esc(t.jenis)} · ${esc(t.gateway)} · ${esc(formatTanggal(t.created_at))}</span>
+                </span>
+                <span class="sedang" style="font-weight:600">${rupiah(t.total)}</span>
+                <span class="pil ${t.status === 'dibayar' ? 'hijau' : t.status === 'batal' ? 'merah' : 'kuning'}">${esc(t.status)}</span>
+              </div>`).join('')}</div>`
+          : `<p class="pesan">Belum ada transaksi.</p>`;
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    async function muatLog() {
+      const wadah = el('daftar-log');
+      if (!wadah) return;
+      try {
+        const { log } = await api('/api/admin/log');
+        wadah.innerHTML = log.length
+          ? `<div class="grup">${log.slice(0, 30).map((l) => `
+              <div class="baris">
+                <span class="baris-utama">
+                  <span class="baris-judul">${esc(l.aksi)}</span>
+                  <span class="baris-meta">${esc(l.nama)} · ${esc(l.detail || '-')}</span>
+                </span>
+                <span class="kecil teks-redup" style="white-space:nowrap">${esc(formatTanggal(l.created_at))}</span>
+              </div>`).join('')}</div>`
+          : `<p class="pesan">Belum ada log aktivitas.</p>`;
+      } catch (err) {
+        wadah.innerHTML = `<p class="pesan error">${esc(err.message)}</p>`;
+      }
+    }
+
+    (async () => {
+      const me = await butuhLogin();
+      if (!me) return;
+
+      if (me.peran !== 'admin') {
+        el('badge-admin').textContent = 'Akses ditolak';
+        el('konten').innerHTML = `<div class="kosong">
+          <span class="lingkaran" data-ikon="peringatan"></span>
+          <p>Halaman ini hanya untuk akun admin. Akun Anda tercatat sebagai ${esc(me.peran)}.</p>
+          <a class="tombol mini" href="beranda.html">Kembali ke beranda</a>
+        </div>`;
+        pasangIkon();
+        return;
+      }
+
+      el('konten').innerHTML = `
+        <h2 class="judul">Ringkasan aplikasi</h2>
+        <p class="subjudul">Data langsung dari basis data prototype, bukan angka contoh.</p>
+
+        <div class="stat-grid" id="stat-admin"></div>
+
+        <div class="bagian"><span class="label-kecil">Pengajuan dokter</span></div>
+        <div id="daftar-dokter"></div>
+
+        <div class="bagian"><span class="label-kecil">Dokter terverifikasi</span></div>
+        <div id="daftar-dokter-aktif"></div>
+
+        <div class="bagian"><span class="label-kecil">Penyakit terbanyak</span></div>
+        <div class="kartu" id="penyakit-teratas"></div>
+
+        <div class="bagian">
+          <span class="label-kecil">Pengguna</span>
+        </div>
+        <form class="baris-antara" id="form-cari" style="margin-bottom:10px">
+          <input class="cari" id="cari" type="search" placeholder="Cari nama atau email" maxlength="60" />
+          <button class="tombol mini" type="submit" style="flex:0 0 auto">Cari</button>
+        </form>
+        <div id="daftar-pengguna"></div>
+
+        <form class="kartu" id="form-ubah-pengguna" hidden style="margin-top:12px">
+          <input type="hidden" id="ubah-id" />
+          <div class="baris-antara" style="margin-bottom:10px">
+            <span class="tebal">Ubah pengguna</span>
+            <button class="tombol mini polos" type="button" id="tutup-ubah">Tutup</button>
+          </div>
+          <div class="medan">
+            <label for="ubah-nama">Nama</label>
+            <input id="ubah-nama" type="text" maxlength="80" required />
+          </div>
+          <div class="medan">
+            <label for="ubah-email">Email</label>
+            <input id="ubah-email" type="email" maxlength="120" required />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="medan">
+              <label for="ubah-peran">Peran</label>
+              <select id="ubah-peran">
+                <option value="peternak">Peternak</option>
+                <option value="dokter">Dokter</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <div class="medan">
+              <label for="ubah-status">Status</label>
+              <select id="ubah-status">
+                <option value="aktif">Aktif</option>
+                <option value="menunggu">Menunggu OTP</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="medan">
+              <label for="ubah-no-hp">Nomor HP</label>
+              <input id="ubah-no-hp" type="tel" maxlength="24" />
+            </div>
+            <div class="medan">
+              <label for="ubah-kuota">Kuota scan</label>
+              <input id="ubah-kuota" type="number" min="0" max="1000000" step="1" />
+            </div>
+          </div>
+          <div class="pesan" id="pesan-ubah"></div>
+          <button class="tombol" type="submit">Simpan perubahan</button>
+        </form>
+
+        <div class="bagian"><span class="label-kecil">Laporan wabah</span></div>
+        <div id="daftar-laporan"></div>
+
+        <div class="bagian"><span class="label-kecil">Master penyakit dan pengobatan</span></div>
+        <button class="tombol mini" type="button" id="tombol-baru-penyakit" style="margin-bottom:10px">Tambah data</button>
+        <form class="kartu" id="form-penyakit" hidden style="margin-bottom:12px">
+          <input type="hidden" id="penyakit-id" />
+          <div class="medan">
+            <label for="penyakit-nama">Nama penyakit</label>
+            <input id="penyakit-nama" type="text" maxlength="80" required />
+          </div>
+          <div class="medan">
+            <label for="penyakit-medis">Rekomendasi medis (satu per baris)</label>
+            <textarea id="penyakit-medis" rows="4"></textarea>
+          </div>
+          <div class="medan">
+            <label for="penyakit-herbal">Rekomendasi herbal (satu per baris)</label>
+            <textarea id="penyakit-herbal" rows="3"></textarea>
+          </div>
+          <div class="medan">
+            <label for="penyakit-gejala">Gejala</label>
+            <textarea id="penyakit-gejala" rows="2"></textarea>
+          </div>
+          <div class="medan">
+            <label for="penyakit-sumber">Sumber rujukan</label>
+            <textarea id="penyakit-sumber" rows="2"></textarea>
+          </div>
+          <label class="baris-antara" style="padding:8px 0">
+            <span class="sedang">Aktif dipakai untuk rekomendasi</span>
+            <input id="penyakit-aktif" type="checkbox" checked style="width:auto" />
+          </label>
+          <div class="pesan" id="pesan-penyakit"></div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button class="tombol" type="submit">Simpan data</button>
+            <button class="tombol polos" type="button" id="batal-penyakit">Batal</button>
+          </div>
+        </form>
+        <div id="daftar-penyakit"></div>
+
+        <div class="bagian"><span class="label-kecil">Tarif layanan</span></div>
+        <div id="daftar-tarif"></div>
+
+        <div class="bagian"><span class="label-kecil">Transaksi</span> <span class="kecil teks-redup" id="badge-transaksi"></span></div>
+        <div id="daftar-transaksi"></div>
+
+        <div class="bagian"><span class="label-kecil">Log aktivitas</span></div>
+        <div id="daftar-log"></div>
+      `;
+      pasangIkon();
+      pasangLogo();
+
+      el('form-cari').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        muatPengguna(el('cari').value.trim());
+      });
+      el('cari').addEventListener('input', () => {
+        clearTimeout(el('cari')._jeda);
+        el('cari')._jeda = setTimeout(() => muatPengguna(el('cari').value.trim()), 400);
+      });
+      el('form-ubah-pengguna').addEventListener('submit', simpanPengguna);
+      el('tutup-ubah').addEventListener('click', () => {
+        el('form-ubah-pengguna').hidden = true;
+      });
+      el('tombol-baru-penyakit').addEventListener('click', resetFormPenyakit);
+      el('batal-penyakit').addEventListener('click', () => {
+        el('form-penyakit').hidden = true;
+      });
+      el('form-penyakit').addEventListener('submit', simpanPenyakit);
+
+      await muatRingkasan();
+      await muatDokter();
+      await muatDokterAktif();
+      await muatPengguna();
+      await muatLaporan();
+      await muatPenyakit();
+      await muatTarif();
+      await muatTransaksi();
+      await muatLog();
+    })();
+  </script>
+</body>
+</html>

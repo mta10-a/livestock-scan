@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sertifikat - LivestockHealth Scan</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="bilah-atas">
+      <span class="logo" data-logo></span>
+      <span class="kunci-bilah">
+        <span class="nama-merek">Sertifikat</span>
+        <span class="sub" id="badge-kode">Memuat…</span>
+      </span>
+      <span class="spacer"></span>
+      <a class="tombol mini polos" href="beranda.html">Beranda</a>
+    </header>
+
+    <main class="konten" id="konten">
+      <div class="memuat">
+        <div class="spinner"></div>
+        <p class="sedang teks-redup">Memuat sertifikat…</p>
+      </div>
+    </main>
+
+    <div id="nav-bawah"></div>
+  </div>
+
+  <script src="app.js"></script>
+  <script>
+    pasangLogo();
+    pasangNavBawah('riwayat');
+
+    const kodeDariAlamat = new URLSearchParams(location.search).get('kode');
+
+    const STATUS_SERTIFIKAT = {
+      menunggu_pembayaran: ['kuning', 'menunggu pembayaran'],
+      menunggu_validasi: ['kuning', 'menunggu validasi dokter'],
+      disetujui: ['hijau', 'disetujui'],
+      ditolak: ['merah', 'ditolak'],
+      batal: ['merah', 'batal'],
+      hasil_scan: ['abu', 'lembar hasil'],
+    };
+
+    function pilSertifikat(status) {
+      const info = STATUS_SERTIFIKAT[status] || ['abu', status];
+      return `<span class="pil ${info[0]}">${esc(info[1])}</span>`;
+    }
+
+    function tombolCetakSalin(kode) {
+      return `<div class="grup" style="margin-top:14px">
+        <button class="baris" type="button" id="tombol-cetak">
+          ${IKON.cetak}
+          <span class="baris-utama">
+            <span class="baris-judul">Cetak atau simpan PDF</span>
+            <span class="baris-meta">Gunakan dialog cetak peramban</span>
+          </span>
+          <span class="chevron" data-ikon="chevron"></span>
+        </button>
+        <button class="baris" type="button" id="tombol-salin">
+          ${IKON.salin}
+          <span class="baris-utama">
+            <span class="baris-judul">Salin kode sertifikat</span>
+            <span class="baris-meta">${esc(kode)}</span>
+          </span>
+        </button>
+      </div>`;
+    }
+
+    function pasangAksiSertifikat(kode) {
+      if (el('tombol-cetak')) el('tombol-cetak').onclick = () => window.print();
+      if (el('tombol-salin')) {
+        el('tombol-salin').onclick = async () => {
+          const berhasil = await salinTeks(kode);
+          toast(berhasil ? 'Kode sertifikat disalin.' : 'Gagal menyalin kode.');
+        };
+      }
+    }
+
+    function kartuSertifikatKesehatan(s) {
+      const jk = s.jenis_kelamin ? ` · ${esc(s.jenis_kelamin)}` : '';
+      const umur = s.umur ? ` · ${esc(s.umur)}` : '';
+      const tujuan = s.tujuan ? `<tr><td>Tujuan</td><td>${esc(s.tujuan)}</td></tr>` : '';
+      const catatanDokter = s.catatan_dokter
+        ? `<tr><td>Catatan dokter</td><td>${esc(s.catatan_dokter)}</td></tr>`
+        : '';
+      return `
+        <div class="sertifikat" id="lembar">
+          <div class="sertifikat-kepala">
+            <span class="logo" data-logo></span>
+            <div class="sertifikat-judul-bungkus">
+              <div class="sertifikat-judul">E-Sertifikat Kesehatan Ternak</div>
+              <div class="sertifikat-sub">LivestockHealth Scan · divalidasi dokter hewan</div>
+            </div>
+            <span class="spacer"></span>
+            <span class="sertifikat-kode">${esc(s.kode)}</span>
+          </div>
+
+          <div class="sertifikat-nama">${esc(s.nama_hewan)}</div>
+          <div class="sertifikat-sub">${esc(s.nama_pemilik)}${s.nama_peternakan ? ' · ' + esc(s.nama_peternakan) : ''}${s.alamat ? ' · ' + esc(s.alamat) : ''}</div>
+
+          <table class="sertifikat-tabel">
+            <tr><td>Jenis ternak</td><td>${esc(spesiesInfo(s.spesies).nama)}${jk}${umur}</td></tr>
+            <tr><td>Indikasi hasil scan</td><td class="tebal">${esc(s.penyakit || 'tidak tercatat')}</td></tr>
+            <tr><td>Keyakinan model</td><td>${s.keyakinan === null ? '-' : persen(s.keyakinan)}</td></tr>
+            <tr><td>Dokter pemeriksa</td><td>${esc(s.nama_dokter || 'Dokter hewan terverifikasi')}</td></tr>
+            <tr><td>Tanggal validasi</td><td>${esc(formatTanggal(s.diputuskan_at || s.dibayar_at || s.created_at))}</td></tr>
+            ${tujuan}
+            ${catatanDokter}
+          </table>
+
+          <p class="sertifikat-catatan">Sertifikat ini diterbitkan setelah hasil pemeriksaan diverifikasi oleh dokter hewan terverifikasi. Gunakan kode di atas untuk memeriksa keaslian.</p>
+
+          <div class="sertifikat-kaki">
+            <div>
+              <div class="kecil teks-redup">Diterbitkan oleh</div>
+              <div class="tebal sedang">LivestockHealth Scan</div>
+              <div class="kecil teks-redup">Divalidasi ${esc(s.nama_dokter || 'dokter hewan')}</div>
+            </div>
+            <div class="sertifikat-verifikasi">
+              <div class="kecil teks-redup">Cek keaslian di</div>
+              <div class="kecil">sertifikat.html?kode=${esc(s.kode)}</div>
+            </div>
+          </div>
+        </div>
+        ${tombolCetakSalin(s.kode)}
+        <p class="kecil teks-redup" style="margin-top:12px">E-sertifikat hanya terbit setelah pembayaran dan validasi dokter hewan. Bukan pengganti pemeriksaan langsung di lapangan.</p>
+        <a class="tombol polos mtk" href="sertifikat.html">Verifikasi sertifikat lain</a>
+      `;
+    }
+
+    function kartuHasilLama(s) {
+      const tingkat = tingkatKeyakinan(s.keyakinan);
+      return `
+        <div class="sertifikat" id="lembar">
+          <div class="sertifikat-kepala">
+            <span class="logo" data-logo></span>
+            <div class="sertifikat-judul-bungkus">
+              <div class="sertifikat-judul">Lembar Hasil Pemeriksaan</div>
+              <div class="sertifikat-sub">LivestockHealth Scan · deteksi penyakit luar ternak</div>
+            </div>
+            <span class="spacer"></span>
+            <span class="sertifikat-kode">${esc(s.kode)}</span>
+          </div>
+
+          <div class="sertifikat-nama">${esc(s.nama_pemilik)}</div>
+          <div class="sertifikat-sub">${esc(s.nama_peternakan || 'Peternakan mandiri')}${s.alamat ? ' · ' + esc(s.alamat) : ''}</div>
+
+          <table class="sertifikat-tabel">
+            <tr><td>Jenis ternak</td><td>${esc(spesiesInfo(s.spesies).nama)}</td></tr>
+            <tr><td>Indikasi penyakit</td><td class="tebal">${esc(s.penyakit)}</td></tr>
+            <tr><td>Keyakinan model</td><td>${persen(s.keyakinan)} (${tingkat})</td></tr>
+            <tr><td>Tanggal pemeriksaan</td><td>${esc(formatTanggal(s.tanggal))}</td></tr>
+            <tr><td>Model</td><td>${esc(s.model || 'tidak tercatat')}</td></tr>
+          </table>
+
+          <p class="sertifikat-catatan">${esc(s.catatan || 'Indikasi awal dari model AI, bukan diagnosis resmi dokter hewan.')}</p>
+
+          <div class="sertifikat-kaki">
+            <div>
+              <div class="kecil teks-redup">Diterbitkan oleh</div>
+              <div class="tebal sedang">LivestockHealth Scan</div>
+            </div>
+            <div class="sertifikat-verifikasi">
+              <div class="kecil teks-redup">Cek keaslian di</div>
+              <div class="kecil">sertifikat.html?kode=${esc(s.kode)}</div>
+            </div>
+          </div>
+        </div>
+        ${tombolCetakSalin(s.kode)}
+        <p class="kecil teks-redup" style="margin-top:12px">Lembar hasil ini berasal dari model AI dan belum divalidasi dokter hewan. Ajukan e-Sertifikat untuk mendapatkan validasi dokter.</p>
+        <a class="tombol polos mtk" href="sertifikat.html">Verifikasi sertifikat lain</a>
+      `;
+    }
+
+    async function tampilkanSertifikat(kode) {
+      try {
+        const { sertifikat } = await api('/api/sertifikat/' + encodeURIComponent(kode));
+        el('badge-kode').textContent = 'Kode ' + sertifikat.kode;
+        el('konten').innerHTML = sertifikat.jenis === 'kesehatan'
+          ? kartuSertifikatKesehatan(sertifikat)
+          : kartuHasilLama(sertifikat);
+        pasangLogo();
+        pasangIkon();
+        pasangAksiSertifikat(sertifikat.kode);
+      } catch (err) {
+        el('badge-kode').textContent = 'Kode tidak ditemukan';
+        el('konten').innerHTML = `
+          <div class="kosong">
+            <span class="lingkaran" data-ikon="peringatan"></span>
+            <p>${esc(err.message)}</p>
+            <a class="tombol mini" href="sertifikat.html">Coba kode lain</a>
+          </div>`;
+        pasangIkon();
+      }
+    }
+
+    function formCekKode() {
+      return `<form class="kartu" id="form-cek" style="margin-top:16px">
+        <div class="medan">
+          <label for="kode">Kode sertifikat</label>
+          <input id="kode" type="text" maxlength="20" placeholder="Contoh: LHS-6F2A9C1B04" autocomplete="off" required />
+        </div>
+        <div class="pesan" id="pesan-cek"></div>
+        <button class="tombol" type="submit">Periksa kode</button>
+      </form>`;
+    }
+
+    function pasangFormCek() {
+      if (!el('form-cek')) return;
+      el('form-cek').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const kode = el('kode').value.trim().toUpperCase();
+        if (!kode) return;
+        location.href = 'sertifikat.html?kode=' + encodeURIComponent(kode);
+      });
+    }
+
+    function barisSertifikat(s) {
+      if (s.jenis === 'hasil') {
+        return `<a class="baris" href="sertifikat.html?kode=${encodeURIComponent(s.kode)}">
+          <span class="baris-utama">
+            <span class="baris-judul">${esc(s.penyakit)}</span>
+            <span class="baris-meta">${esc(spesiesInfo(s.spesies).nama)} · ${esc(formatTanggal(s.created_at))} · lembar hasil</span>
+          </span>
+          ${pilSertifikat('hasil_scan')}
+          <span class="chevron" data-ikon="chevron"></span>
+        </a>`;
+      }
+
+      const tautan = s.status === 'disetujui' && s.kode
+        ? `href="sertifikat.html?kode=${encodeURIComponent(s.kode)}"`
+        : s.status === 'menunggu_pembayaran' && s.pesanan_kode
+          ? `href="bayar.html?kode=${encodeURIComponent(s.pesanan_kode)}"`
+          : '';
+      const isi = `
+        <span class="baris-utama">
+          <span class="baris-judul">${esc(s.nama_hewan)} · ${esc(spesiesInfo(s.spesies).nama)}</span>
+          <span class="baris-meta">${esc(s.tujuan || 'Tanpa tujuan tercatat')} · ${esc(formatTanggal(s.created_at))}${s.kode ? ' · ' + esc(s.kode) : ''}</span>
+          ${s.catatan_dokter ? `<span class="baris-meta">Catatan dokter: ${esc(s.catatan_dokter)}</span>` : ''}
+        </span>
+        ${pilSertifikat(s.status)}
+        ${tautan ? '<span class="chevron" data-ikon="chevron"></span>' : ''}`;
+      return tautan
+        ? `<a class="baris" href="${tautan}">${isi}</a>`
+        : `<div class="baris">${isi}</div>`;
+    }
+
+    async function tampilkanPeternak(masuk) {
+      const [biayaData, riwayatData, sertifikatData] = await Promise.all([
+        api('/api/sertifikat/biaya').catch(() => ({ biaya: 0, syarat: [] })),
+        api('/api/riwayat').catch(() => ({ riwayat: [] })),
+        api('/api/sertifikat/saya').catch(() => ({ sertifikat: [] })),
+      ]);
+      const riwayat = riwayatData.riwayat || [];
+      const daftar = sertifikatData.sertifikat || [];
+      const pilihan = riwayat.slice(0, 20).map((r) =>
+        `<option value="${Number(r.id)}">${esc(r.penyakit)} · ${esc(spesiesInfo(r.spesies).nama)} · ${esc(formatTanggal(r.created_at))}</option>`
+      ).join('');
+
+      el('badge-kode').textContent = 'E-Sertifikat Kesehatan';
+      el('konten').innerHTML = `
+        <h2 class="judul">E-Sertifikat Kesehatan</h2>
+        <p class="subjudul">Ajukan sertifikat dari hasil scan. Pengajuan diproses setelah pembayaran dan validasi dokter hewan.</p>
+
+        <div class="catatan netral" style="margin-bottom:16px">
+          <span>Biaya pengajuan ${rupiah(biayaData.biaya || 0)}. ${biayaData.syarat && biayaData.syarat.length ? 'Syarat: ' + biayaData.syarat.map(esc).join(' ') : ''}</span>
+        </div>
+
+        ${pilihan ? `
+          <form class="kartu" id="form-ajukan">
+            <div class="medan">
+              <label for="riwayat">Hasil scan</label>
+              <select id="riwayat" required>
+                <option value="">Pilih hasil scan</option>
+                ${pilihan}
+              </select>
+            </div>
+            <div class="medan">
+              <label for="nama_hewan">Nama atau kode hewan</label>
+              <input id="nama_hewan" type="text" maxlength="80" placeholder="Contoh: Sapi A-12" required />
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div class="medan">
+                <label for="umur">Umur</label>
+                <input id="umur" type="text" maxlength="30" placeholder="Contoh: 2 tahun" />
+              </div>
+              <div class="medan">
+                <label for="jenis_kelamin">Jenis kelamin</label>
+                <select id="jenis_kelamin">
+                  <option value="">Tidak dicantumkan</option>
+                  <option value="jantan">Jantan</option>
+                  <option value="betina">Betina</option>
+                </select>
+              </div>
+            </div>
+            <div class="medan">
+              <label for="tujuan">Tujuan penerbitan</label>
+              <input id="tujuan" type="text" maxlength="160" placeholder="Contoh: Syarat penjualan ternak" required />
+            </div>
+            <div class="medan">
+              <label for="catatan">Catatan tambahan</label>
+              <textarea id="catatan" maxlength="300" placeholder="Informasi kondisi ternak (opsional)"></textarea>
+            </div>
+            <div class="pesan" id="pesan-ajukan"></div>
+            <button class="tombol" type="submit">Ajukan dan bayar</button>
+          </form>
+        ` : `<div class="catatan hati" style="margin-bottom:16px">
+               <span>Belum ada hasil scan. Lakukan scan ternak terlebih dahulu untuk mengajukan e-Sertifikat.</span>
+             </div>
+             <a class="tombol" href="scan.html">Mulai scan</a>`}
+
+        <div class="bagian"><span class="label-kecil">Pengajuan dan sertifikat saya</span></div>
+        <div id="daftar-saya">
+          ${daftar.length
+            ? `<div class="grup">${daftar.map(barisSertifikat).join('')}</div>`
+            : `<div class="kosong"><span class="lingkaran" data-ikon="dokumen"></span><p>Belum ada pengajuan e-Sertifikat.</p></div>`}
+        </div>
+
+        <div class="bagian"><span class="label-kecil">Verifikasi keaslian</span></div>
+        ${formCekKode()}
+      `;
+      pasangIkon();
+      pasangLogo();
+      pasangFormCek();
+
+      if (el('form-ajukan')) {
+        el('form-ajukan').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          setPesan('pesan-ajukan', '');
+          const namaHewan = el('nama_hewan').value.trim();
+          const tujuan = el('tujuan').value.trim();
+          if (!el('riwayat').value) return setPesan('pesan-ajukan', 'Pilih hasil scan terlebih dahulu.');
+          if (namaHewan.length < 2) return setPesan('pesan-ajukan', 'Nama atau kode hewan minimal 2 karakter.');
+          if (tujuan.length < 5) return setPesan('pesan-ajukan', 'Tujuan penerbitan minimal 5 karakter.');
+
+          const tombol = ev.target.querySelector('button[type="submit"]');
+          tombol.disabled = true;
+          tombol.textContent = 'Membuat tagihan…';
+          try {
+            const hasil = await api('/api/sertifikat', {
+              method: 'POST',
+              body: {
+                riwayat_id: el('riwayat').value,
+                nama_hewan: namaHewan,
+                umur: el('umur').value.trim(),
+                jenis_kelamin: el('jenis_kelamin').value,
+                tujuan,
+                catatan: el('catatan').value.trim(),
+              },
+            });
+            if (hasil.pesanan?.kode) {
+              location.href = 'bayar.html?kode=' + encodeURIComponent(hasil.pesanan.kode);
+              return;
+            }
+            location.reload();
+          } catch (err) {
+            setPesan('pesan-ajukan', err.message);
+          } finally {
+            tombol.disabled = false;
+            tombol.textContent = 'Ajukan dan bayar';
+          }
+        });
+      }
+    }
+
+    async function validasiSertifikat(id, keputusan) {
+      const catatan = el('catatan-' + id) ? el('catatan-' + id).value.trim() : '';
+      try {
+        const hasil = await api('/api/sertifikat/' + Number(id) + '/validasi', {
+          method: 'POST',
+          body: { keputusan, catatan },
+        });
+        toast(hasil.pesan);
+        location.reload();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function tampilkanDokter() {
+      const { sertifikat } = await api('/api/sertifikat/antrean').catch(() => ({ sertifikat: [] }));
+      el('badge-kode').textContent = 'Validasi sertifikat';
+      el('konten').innerHTML = `
+        <h2 class="judul">Validasi e-Sertifikat</h2>
+        <p class="subjudul">Periksa pengajuan yang sudah dibayar, lalu setujui atau tolak dengan alasan.</p>
+
+        <div class="bagian"><span class="label-kecil">Antrean validasi</span></div>
+        <div id="antrean">
+          ${sertifikat.length ? sertifikat.map((s) => `
+            <div class="kartu" style="margin-bottom:12px">
+              <div class="baris-antara">
+                <span class="tebal">${esc(s.nama_hewan)} · ${esc(spesiesInfo(s.spesies).nama)}</span>
+                ${pilSertifikat(s.status)}
+              </div>
+              <p class="kecil teks-redup" style="margin-top:6px">Pemilik: ${esc(s.nama_pemilik)}${s.nama_peternakan ? ' · ' + esc(s.nama_peternakan) : ''}</p>
+              <p class="kecil teks-redup">Hasil scan: ${esc(s.penyakit || '-')} ${s.keyakinan === null ? '' : '(' + persen(s.keyakinan) + ')'} · ${esc(s.tujuan || 'Tanpa tujuan')}</p>
+              ${s.catatan ? `<p class="kecil" style="margin-top:6px">Catatan peternak: ${esc(s.catatan)}</p>` : ''}
+              <div class="medan" style="margin-top:10px">
+                <label for="catatan-${Number(s.id)}">Catatan dokter</label>
+                <textarea id="catatan-${Number(s.id)}" maxlength="500" placeholder="Wajib diisi bila menolak"></textarea>
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <button class="tombol" type="button" data-validasi="${Number(s.id)}" data-keputusan="terima">Setujui</button>
+                <button class="tombol polos" type="button" data-validasi="${Number(s.id)}" data-keputusan="tolak">Tolak</button>
+              </div>
+            </div>
+          `).join('') : `<div class="kosong"><span class="lingkaran" data-ikon="dokumen"></span><p>Belum ada pengajuan yang menunggu validasi.</p></div>`}
+        </div>
+
+        <div class="bagian"><span class="label-kecil">Verifikasi keaslian</span></div>
+        ${formCekKode()}
+      `;
+      pasangIkon();
+      pasangLogo();
+      pasangFormCek();
+      pasangTombolValidasi();
+    }
+
+    function pasangTombolValidasi() {
+      document.querySelectorAll('[data-validasi]').forEach((tombol) => {
+        tombol.onclick = async () => {
+          tombol.disabled = true;
+          await validasiSertifikat(tombol.dataset.validasi, tombol.dataset.keputusan);
+        };
+      });
+    }
+
+    async function tampilkanPengecekan() {
+      el('badge-kode').textContent = 'Verifikasi keaslian';
+      let masuk = null;
+      try { masuk = await api('/api/me'); } catch {}
+
+      if (masuk && masuk.peran === 'dokter') {
+        await tampilkanDokter();
+        return;
+      }
+      if (masuk && masuk.peran === 'peternak') {
+        await tampilkanPeternak(masuk);
+        return;
+      }
+
+      el('konten').innerHTML = `
+        <h2 class="judul">Cek sertifikat</h2>
+        <p class="subjudul">Masukkan kode yang tertulis pada sertifikat untuk memastikan lembar itu benar diterbitkan aplikasi ini.</p>
+        ${formCekKode()}
+        <div class="bagian"><span class="label-kecil">Sertifikat saya</span></div>
+        <div class="kosong">
+          <span class="lingkaran" data-ikon="dokumen"></span>
+          <p>Masuk sebagai peternak untuk mengajukan dan melihat e-Sertifikat.</p>
+          <a class="tombol mini" href="login.html">Masuk</a>
+        </div>`;
+      pasangIkon();
+      pasangLogo();
+      pasangFormCek();
+    }
+
+    if (kodeDariAlamat) tampilkanSertifikat(kodeDariAlamat);
+    else tampilkanPengecekan();
+  </script>
+</body>
+</html>

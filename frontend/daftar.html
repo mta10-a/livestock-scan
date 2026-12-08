@@ -37,13 +37,14 @@
         </div>
 
         <div class="medan">
-          <label>Daftar sebagai</label>
-          <div style="display:flex;align-items:center;gap:8px">
-            <button type="button" class="chip aktif" id="peran-peternak">Peternak</button>
-            <button type="button" class="chip" id="peran-dokter">Dokter Hewan</button>
-            <span class="pil abu">segera</span>
-          </div>
+          <label for="no_hp">Nomor HP (opsional)</label>
+          <input id="no_hp" type="tel" placeholder="08xxxxxxxxxx" autocomplete="tel" />
         </div>
+
+        <p class="kecil teks-redup" style="margin-top:4px">
+          Ingin menjawab konsultasi sebagai dokter hewan? Daftar akun dulu, lalu ajukan akun dokter
+          di halaman Profil dengan mengunggah berkas STR.
+        </p>
 
         <p class="pesan" id="pesan" role="alert"></p>
 
@@ -53,6 +54,19 @@
           Sudah punya akun? <a class="tautan-kecil" href="login.html">Masuk</a>
         </p>
       </form>
+
+      <div class="kartu" id="bagian-otp" hidden style="width:100%;padding:26px 22px">
+        <h1 class="judul">Verifikasi OTP</h1>
+        <p class="subjudul" style="margin-bottom:18px">Masukkan 6 angka yang dikirim ke email <span id="email-otp" class="tebal"></span>.</p>
+        <div class="medan">
+          <label for="otp">Kode OTP</label>
+          <input id="otp" type="text" inputmode="numeric" maxlength="6" placeholder="6 angka" autocomplete="one-time-code" required />
+        </div>
+        <div class="catatan netral" id="info-otp" style="margin-bottom:14px"></div>
+        <p class="pesan" id="pesan-otp" role="alert"></p>
+        <button class="tombol mtk" id="tombol-verifikasi" type="button">Verifikasi akun</button>
+        <button class="tombol polos mtk" id="tombol-kirim-ulang" type="button">Kirim ulang kode</button>
+      </div>
     </div>
   </div>
 
@@ -60,9 +74,59 @@
   <script>
     pasangLogo();
 
-    el('peran-dokter').addEventListener('click', () => {
-      toast('Registrasi Dokter Hewan belum tersedia pada prototype UTS.');
-    });
+    let emailOtp = '';
+
+    function tampilkanOtp(email, info) {
+      emailOtp = email;
+      el('form-daftar').hidden = true;
+      el('bagian-otp').hidden = false;
+      el('email-otp').textContent = email;
+      el('info-otp').textContent = info || 'Kode OTP berlaku 10 menit.';
+      el('otp').focus();
+    }
+
+    async function verifikasiOtp() {
+      setPesan('pesan-otp', '');
+      const otp = el('otp').value.trim();
+      if (!/^[0-9]{6}$/.test(otp)) return setPesan('pesan-otp', 'Masukkan 6 angka kode OTP.');
+
+      const tombol = el('tombol-verifikasi');
+      tombol.disabled = true;
+      tombol.textContent = 'Memverifikasi…';
+      try {
+        await api('/api/register/verifikasi', { method: 'POST', body: { email: emailOtp, otp } });
+        try { localStorage.setItem('peran_lhs', 'peternak'); } catch {}
+        location.replace('beranda.html');
+      } catch (err) {
+        setPesan('pesan-otp', err.message);
+      } finally {
+        tombol.disabled = false;
+        tombol.textContent = 'Verifikasi akun';
+      }
+    }
+
+    async function kirimUlangOtp() {
+      setPesan('pesan-otp', '');
+      const tombol = el('tombol-kirim-ulang');
+      tombol.disabled = true;
+      tombol.textContent = 'Mengirim…';
+      try {
+        const hasil = await api('/api/register/kirim-ulang', {
+          method: 'POST',
+          body: { email: emailOtp },
+        });
+        el('otp').value = '';
+        el('info-otp').textContent = hasil.otp_demo
+          ? `Kode OTP demo baru: ${hasil.otp_demo}. Kode berlaku 10 menit.`
+          : 'Kode OTP baru sudah dibuat. Periksa email Anda.';
+        setPesan('pesan-otp', hasil.pesan || 'Kode OTP baru sudah dibuat.');
+      } catch (err) {
+        setPesan('pesan-otp', err.message);
+      } finally {
+        tombol.disabled = false;
+        tombol.textContent = 'Kirim ulang kode';
+      }
+    }
 
     el('form-daftar').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -71,6 +135,7 @@
       const nama = el('nama').value.trim();
       const email = el('email').value.trim();
       const password = el('password').value;
+      const no_hp = el('no_hp').value.trim();
 
       if (nama.length < 3) return setPesan('pesan', 'Nama lengkap minimal 3 karakter.');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setPesan('pesan', 'Format email tidak valid.');
@@ -81,7 +146,20 @@
       tombol.textContent = 'Mendaftarkan…';
 
       try {
-        await api('/api/register', { method: 'POST', body: { nama, email, password } });
+        const hasil = await api('/api/register', {
+          method: 'POST',
+          body: { nama, email, password, no_hp },
+        });
+        if (hasil.butuh_verifikasi) {
+          tampilkanOtp(
+            hasil.email || email,
+            hasil.otp_demo
+              ? `Kode OTP demo: ${hasil.otp_demo}. Kode berlaku 10 menit.`
+              : 'Periksa email untuk kode OTP. Kode berlaku 10 menit.'
+          );
+          return;
+        }
+        try { localStorage.setItem('peran_lhs', 'peternak'); } catch {}
         location.replace('beranda.html');
       } catch (err) {
         setPesan('pesan', err.message);
@@ -90,6 +168,20 @@
         tombol.textContent = 'Daftar';
       }
     });
+
+    el('tombol-verifikasi').addEventListener('click', verifikasiOtp);
+    el('tombol-kirim-ulang').addEventListener('click', kirimUlangOtp);
+    el('otp').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') verifikasiOtp();
+    });
+
+    const emailVerifikasi = new URLSearchParams(location.search).get('verifikasi');
+    if (emailVerifikasi) {
+      tampilkanOtp(
+        emailVerifikasi,
+        'Masukkan kode OTP yang sudah dikirim, atau klik kirim ulang untuk mendapat kode baru.'
+      );
+    }
   </script>
 </body>
 </html>

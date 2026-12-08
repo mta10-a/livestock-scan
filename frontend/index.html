@@ -19,10 +19,16 @@
 
   <script src="app.js"></script>
   <script>
-    pasangLogo();
+    try { pasangLogo(); } catch {}
 
-    setTimeout(() => {
-      location.replace(getToken() ? 'beranda.html' : 'login.html');
+    setTimeout(async () => {
+      try {
+        if (typeof api !== 'function') throw new Error('app.js tidak termuat');
+        await api('/api/me');
+        location.replace('beranda.html');
+      } catch {
+        location.replace('login.html');
+      }
     }, 450);
   </script>
 </body>

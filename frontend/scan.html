@@ -84,7 +84,7 @@
   <script src="app.js"></script>
   <script>
     pasangLogo();
-    el('nav-bawah').innerHTML = navBawah('scan');
+    pasangNavBawah('scan');
 
     let spesiesTerpilih = null;
     let berkas = null;
@@ -148,6 +148,28 @@
       el('analisis').disabled = true;
     }
 
+    async function siapkanBerkas(f) {
+      if (f.size <= 3.8 * 1024 * 1024) return f;
+
+      const bitmap = await createImageBitmap(f);
+      const sisi = Math.max(bitmap.width, bitmap.height);
+      const skala = Math.min(1, 1800 / sisi);
+      const kanvas = document.createElement('canvas');
+      kanvas.width = Math.max(1, Math.round(bitmap.width * skala));
+      kanvas.height = Math.max(1, Math.round(bitmap.height * skala));
+      const konteks = kanvas.getContext('2d');
+      konteks.drawImage(bitmap, 0, 0, kanvas.width, kanvas.height);
+      if (bitmap.close) bitmap.close();
+
+      const blob = await new Promise((resolve) => kanvas.toBlob(resolve, 'image/jpeg', 0.82));
+      if (!blob) throw new Error('Gagal mengompres foto.');
+      if (blob.size > 4 * 1024 * 1024) {
+        throw new Error('Foto masih terlalu besar setelah dikompres. Pilih foto lain.');
+      }
+      const nama = f.name.replace(/\.[^.]+$/, '') + '.jpg';
+      return new File([blob], nama, { type: 'image/jpeg' });
+    }
+
     el('analisis').addEventListener('click', async () => {
       if (!berkas || !spesiesTerpilih) return;
       setPesan('pesan', '');
@@ -165,12 +187,12 @@
         el('teks-proses').textContent = tahap[i];
       }, 1200);
 
-      const form = new FormData();
-      form.append('gambar', berkas);
-      form.append('spesies', spesiesTerpilih);
-      form.append('gejala', el('gejala').value.trim());
-
       try {
+        const kirim = await siapkanBerkas(berkas);
+        const form = new FormData();
+        form.append('gambar', kirim, kirim.name);
+        form.append('spesies', spesiesTerpilih);
+        form.append('gejala', el('gejala').value.trim());
         const data = await api('/api/scan', { method: 'POST', formData: form });
         clearInterval(jam);
         simpanHasil(data.hasil);
@@ -199,10 +221,10 @@
         el('lanjut-1').disabled = true;
         el('analisis').disabled = true;
         setPesan('pesan', 'Kuota gratis habis. Beli token untuk melanjutkan scan.');
-        const beli = document.createElement('button');
+        const beli = document.createElement('a');
         beli.className = 'tombol garis mtk';
-        beli.textContent = 'Beli token (segera)';
-        beli.onclick = () => toast('Pembelian token belum tersedia pada prototype UTS.');
+        beli.href = 'token.html';
+        beli.textContent = 'Beli token';
         el('pesan').after(beli);
       }
     })();

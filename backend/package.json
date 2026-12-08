@@ -2,7 +2,7 @@
   "name": "livestockhealth-scan-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "Backend Express + SQLite untuk LivestockHealth Scan (prototype UTS)",
+  "description": "Backend Express + SQLite/Turso untuk LivestockHealth Scan",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -11,6 +11,7 @@
     "node": ">=22.5"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "bcryptjs": "^3.0.3",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",

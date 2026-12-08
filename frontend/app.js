@@ -28,6 +28,9 @@ const IKON = (() => {
     lapor: bungkus('<path d="M6 20.4V4.4"/><path d="M6 5.2h9.6l-1.4 3 1.4 3H6"/>'),
     bagikan: bungkus('<circle cx="17.6" cy="5.6" r="2.6"/><circle cx="6.4" cy="12" r="2.6"/><circle cx="17.6" cy="18.4" r="2.6"/><path d="m8.8 10.8 6.3-3.7M8.8 13.2l6.3 3.7"/>'),
     salin: bungkus('<rect x="8.8" y="3.6" width="10.6" height="12.8" rx="1.6"/><path d="M15.4 20.4H6.6A1.8 1.8 0 0 1 4.8 18.6V7.6"/>'),
+    chat: bungkus('<path d="M20.4 11.6a8.4 8.4 0 0 1-12.5 7.4L3.6 20.4l1.4-4.3A8.4 8.4 0 1 1 20.4 11.6Z"/><path d="M8.6 10.2h6.8M8.6 13.6h4.4"/>'),
+    dokter: bungkus('<circle cx="12" cy="12" r="8.4"/><path d="M12 8.2v7.6M8.2 12h7.6"/>'),
+    cetak: bungkus('<path d="M7 8.4V4.6h10v3.8"/><rect x="3.8" y="8.4" width="16.4" height="7.2" rx="1.8"/><path d="M7 13.6h10v5.8H7z"/>'),
     peringatan: bungkus('<path d="M12 4.4 3.2 19.6h17.6L12 4.4Z"/><path d="M12 10v4.2M12 16.9h.01"/>'),
     cek: bungkus('<circle cx="12" cy="12" r="8.4"/><path d="m8.3 12.3 2.5 2.5 4.9-5.2"/>'),
     chevron: bungkus('<path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>'),
@@ -83,21 +86,58 @@ function toast(pesan) {
   t._jam = setTimeout(() => t.classList.remove('tampil'), 2800);
 }
 
-function navBawah(aktif) {
-  const item = (key, label, href) =>
-    `<a href="${href}" class="${aktif === key ? 'aktif' : ''}">${IKON[key]}<span>${label}</span></a>`;
+const NAV_PERAN = {
+  peternak: [
+    { kunci: 'beranda', ikon: 'beranda', label: 'Beranda', href: 'beranda.html' },
+    { kunci: 'riwayat', ikon: 'riwayat', label: 'Riwayat', href: 'riwayat.html' },
+    { kunci: 'scan', ikon: 'scan', label: 'Scan', href: 'scan.html' },
+    { kunci: 'lapor', ikon: 'lapor', label: 'Lapor', href: 'lapor.html' },
+  ],
+  dokter: [
+    { kunci: 'beranda', ikon: 'beranda', label: 'Beranda', href: 'beranda.html' },
+    { kunci: 'konsultasi', ikon: 'dokter', label: 'Konsultasi', href: 'konsultasi.html' },
+    { kunci: 'sertifikat', ikon: 'dokumen', label: 'Sertifikat', href: 'sertifikat.html' },
+    { kunci: 'profil', ikon: 'dokumen', label: 'Profil', href: 'profil.html' },
+  ],
+  admin: [
+    { kunci: 'beranda', ikon: 'beranda', label: 'Beranda', href: 'beranda.html' },
+    { kunci: 'peta', ikon: 'peta', label: 'Peta', href: 'peta.html' },
+    { kunci: 'admin', ikon: 'dokumen', label: 'Admin', href: 'admin.html' },
+    { kunci: 'profil', ikon: 'dokumen', label: 'Profil', href: 'profil.html' },
+  ],
+};
+
+function peranTersimpan() {
+  try { return localStorage.getItem('peran_lhs') || 'peternak'; } catch { return 'peternak'; }
+}
+
+function navBawah(aktif, peran = 'peternak') {
+  const daftar = NAV_PERAN[peran] || NAV_PERAN.peternak;
+  const aliasPeternak = { peta: 'lapor', konsultasi: 'beranda', sertifikat: 'riwayat' };
+  const sorot = peran === 'peternak' ? (aliasPeternak[aktif] || aktif) : aktif;
   return `<nav class="nav-bawah">
-    ${item('beranda', 'Beranda', 'beranda.html')}
-    ${item('riwayat', 'Riwayat', 'riwayat.html')}
-    ${item('scan', 'Scan', 'scan.html')}
-    ${item('lapor', 'Lapor', 'lapor.html')}
+    ${daftar.map((n) => `<a href="${n.href}" class="${sorot === n.kunci ? 'aktif' : ''}">${IKON[n.ikon]}<span>${n.label}</span></a>`).join('')}
   </nav>`;
+}
+
+async function pasangNavBawah(aktif) {
+  const wadah = el('nav-bawah');
+  if (!wadah) return;
+  wadah.innerHTML = navBawah(aktif, peranTersimpan());
+  try {
+    const me = await api('/api/me');
+    if (me.peran) {
+      try { localStorage.setItem('peran_lhs', me.peran); } catch {}
+      wadah.innerHTML = navBawah(aktif, me.peran);
+    }
+  } catch {}
 }
 
 async function keluar() {
   try { await api('/api/logout', { method: 'POST' }); } catch {}
   sessionStorage.removeItem('hasil_scan');
   sessionStorage.removeItem('hasil_id');
+  try { localStorage.removeItem('peran_lhs'); } catch {}
   location.replace('login.html');
 }
 
@@ -124,13 +164,18 @@ async function api(path, { method = 'GET', body, formData } = {}) {
       credentials: 'include',
     });
   } catch {
-    throw new Error('Tidak dapat terhubung ke server. Pastikan backend di http://localhost:3000 berjalan.');
+    throw new Error('Tidak dapat terhubung ke server. Periksa koneksi internet.');
   }
 
   let data = {};
   try { data = await res.json(); } catch {}
 
-  if (!res.ok) throw new Error(data.error || `Permintaan gagal (${res.status}).`);
+  if (!res.ok) {
+    const err = new Error(data.error || `Permintaan gagal (${res.status}).`);
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -247,4 +292,27 @@ async function bagikanHasil(hasil) {
 async function salinRingkasan(hasil) {
   const berhasil = await salinTeks(ringkasanHasil(hasil));
   toast(berhasil ? 'Ringkasan hasil disalin.' : 'Gagal menyalin. Coba lagi.');
+}
+
+function kirimWhatsApp(hasil) {
+  const teks = encodeURIComponent(ringkasanHasil(hasil));
+  window.open(`https://wa.me/?text=${teks}`, '_blank', 'noopener');
+}
+
+if (!document.querySelector('link[rel="manifest"]')) {
+  const manifest = document.createElement('link');
+  manifest.rel = 'manifest';
+  manifest.href = '/manifest.webmanifest';
+  document.head.appendChild(manifest);
+}
+if (!document.querySelector('meta[name="theme-color"]')) {
+  const warna = document.createElement('meta');
+  warna.name = 'theme-color';
+  warna.content = '#00673d';
+  document.head.appendChild(warna);
+}
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
 }

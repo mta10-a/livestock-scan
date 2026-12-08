@@ -1,12 +1,28 @@
-# Mengabaikan folder modul Node.js
-backend/node_modules/
+# Node
+node_modules/
+npm-debug.log*
+.vercel/
 
-# Mengabaikan cache Python
-**/__pycache__/
-.pytest_cache/
+# Database SQLite (dibuat otomatis saat server jalan)
+backend/data/
 
-# Mengabaikan virtual environment Python milik mediapipe
-ai-service/.venv-mediapipe/
+# Python
+__pycache__/
+*.pyc
 .venv/
 venv/
-env/
+# Lingkungan khusus MediaPipe (Python 3.11) - dibuat manual, tidak ikut di-commit
+ai-service/.venv-mediapipe/
+
+# Cache embedding hasil latih (dihitung ulang otomatis oleh latih.py)
+ai-service/model/.cache/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Kunci API (jangan pernah di-commit)
+ai-service/.gemini-key
+.env
