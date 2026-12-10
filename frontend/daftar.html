@@ -118,7 +118,7 @@
         el('otp').value = '';
         el('info-otp').textContent = hasil.otp_demo
           ? `Kode OTP demo baru: ${hasil.otp_demo}. Kode berlaku 10 menit.`
-          : 'Kode OTP baru sudah dibuat. Periksa email Anda.';
+          : 'Kode OTP baru sudah dikirim. Periksa email dan folder spam.';
         setPesan('pesan-otp', hasil.pesan || 'Kode OTP baru sudah dibuat.');
       } catch (err) {
         setPesan('pesan-otp', err.message);
@@ -155,7 +155,7 @@
             hasil.email || email,
             hasil.otp_demo
               ? `Kode OTP demo: ${hasil.otp_demo}. Kode berlaku 10 menit.`
-              : 'Periksa email untuk kode OTP. Kode berlaku 10 menit.'
+              : 'Kode OTP dikirim ke email. Periksa email dan folder spam. Kode berlaku 10 menit.'
           );
           return;
         }

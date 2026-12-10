@@ -10,6 +10,7 @@ const { db, DIR_DATA } = require('./db');
 const { rekomendasiUntuk } = require('./rekomendasi');
 const { catatLog } = require('./log');
 const { ambilTarif } = require('./tarif');
+const { kirimOtp, emailSiap } = require('./email');
 
 const PORT = Number(process.env.PORT || 3000);
 const FLASK_URL = process.env.FLASK_URL || 'http://127.0.0.1:5000';
@@ -327,6 +328,7 @@ function kodeOtp() {
 }
 
 function otpDemo(kode) {
+  if (emailSiap()) return null;
   if (process.env.OTP_DEMO === '0') return null;
   if (process.env.OTP_DEMO === '1') return kode;
   if (process.env.NODE_ENV === 'production') return null;
@@ -342,7 +344,7 @@ function simpanOtp(userId, email, kode) {
   return { email, kedaluwarsa, kode_demo: otpDemo(kode) };
 }
 
-app.post('/api/register', batasiPercobaan, (req, res) => {
+app.post('/api/register', batasiPercobaan, async (req, res) => {
   const body = bodyJson(req);
   const nama = String(body.nama || '').trim();
   const email = String(body.email || '').trim().toLowerCase();
@@ -354,6 +356,11 @@ app.post('/api/register', batasiPercobaan, (req, res) => {
   if (password.length < 6) return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
   if (noHp && !/^[0-9+() -]{8,24}$/.test(noHp)) {
     return res.status(400).json({ error: 'Nomor HP tidak valid.' });
+  }
+
+  const pakaiEmail = emailSiap();
+  if (!pakaiEmail && process.env.OTP_DEMO !== '1') {
+    return res.status(503).json({ error: 'Layanan email OTP belum dikonfigurasi.' });
   }
 
   const sudahAda = db.prepare('SELECT id, status FROM users WHERE email = ?').get(email);
@@ -370,13 +377,26 @@ app.post('/api/register', batasiPercobaan, (req, res) => {
   const id = Number(info.lastInsertRowid);
   const kode = kodeOtp();
   const otp = simpanOtp(id, email, kode);
+
+  if (pakaiEmail) {
+    try {
+      await kirimOtp(email, kode);
+    } catch (err) {
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      console.error('[backend] gagal mengirim OTP:', err.message);
+      return res.status(502).json({ error: 'Gagal mengirim kode OTP ke email. Coba lagi.' });
+    }
+  }
+
   catatLog(id, 'registrasi', `Akun ${email} menunggu verifikasi OTP`);
 
   res.status(201).json({
     butuh_verifikasi: true,
     email,
     otp_demo: otp.kode_demo,
-    pesan: 'Kode OTP sudah dibuat. Masukkan kode untuk mengaktifkan akun.',
+    pesan: pakaiEmail
+      ? 'Kode OTP sudah dikirim ke email Anda.'
+      : 'Kode OTP sudah dibuat. Masukkan kode untuk mengaktifkan akun.',
   });
 });
 
@@ -421,9 +441,14 @@ app.post('/api/register/verifikasi', batasiPercobaan, (req, res) => {
   res.json({ token, user: dataPengguna(user.id), pesan: 'Akun berhasil diverifikasi.' });
 });
 
-app.post('/api/register/kirim-ulang', batasiPercobaan, (req, res) => {
+app.post('/api/register/kirim-ulang', batasiPercobaan, async (req, res) => {
   const email = String(bodyJson(req).email || '').trim().toLowerCase();
   if (!emailValid(email)) return res.status(400).json({ error: 'Format email tidak valid.' });
+
+  const pakaiEmail = emailSiap();
+  if (!pakaiEmail && process.env.OTP_DEMO !== '1') {
+    return res.status(503).json({ error: 'Layanan email OTP belum dikonfigurasi.' });
+  }
 
   const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!user) return res.status(404).json({ error: 'Akun tidak ditemukan.' });
@@ -431,11 +456,23 @@ app.post('/api/register/kirim-ulang', batasiPercobaan, (req, res) => {
 
   const kode = kodeOtp();
   const otp = simpanOtp(user.id, email, kode);
+
+  if (pakaiEmail) {
+    try {
+      await kirimOtp(email, kode);
+    } catch (err) {
+      console.error('[backend] gagal mengirim ulang OTP:', err.message);
+      return res.status(502).json({ error: 'Gagal mengirim kode OTP ke email. Coba lagi.' });
+    }
+  }
+
   catatLog(user.id, 'kirim_ulang_otp', `Kode OTP baru untuk ${email}`);
   res.json({
     email,
     otp_demo: otp.kode_demo,
-    pesan: 'Kode OTP baru sudah dibuat.',
+    pesan: pakaiEmail
+      ? 'Kode OTP baru sudah dikirim ke email Anda.'
+      : 'Kode OTP baru sudah dibuat.',
   });
 });
 

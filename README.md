@@ -58,9 +58,12 @@ Database memakai Turso dari Vercel Marketplace karena Vercel tidak menyediakan
 disk persisten. Berkas STR disimpan di tabel database, bukan di disk container.
 
 Environment variable wajib: `PORT=3000`, `DATA_DIR=/tmp/data`, `BASE_URL`,
-`JWT_SECRET`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, dan `OTP_DEMO=1` untuk
-demo UAS. Kunci Midtrans Sandbox dan Gemini diisi lewat dashboard Vercel, bukan
-di repository. Langkah lengkap ada di `docs/Panduan_Deploy.md`.
+`JWT_SECRET`, `TURSO_DATABASE_URL`, dan `TURSO_AUTH_TOKEN`. OTP dikirim lewat
+Resend (`RESEND_API_KEY`) atau SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASS`) dengan `EMAIL_FROM` sebagai pengirim. `OTP_DEMO=1` hanya menjadi
+cadangan saat email belum dikonfigurasi. Kunci Midtrans Sandbox dan Gemini
+diisi lewat dashboard Vercel, bukan di repository. Langkah lengkap ada di
+`docs/Panduan_Deploy.md`.
 
 ## Kesesuaian dengan SRS
 
@@ -167,10 +170,15 @@ publik berbeda dari alamat lokal.
 
 ## OTP
 
-Registrasi memakai OTP 6 angka yang berlaku 10 menit. Karena belum ada penyedia
-email, di luar produksi kode demo dikembalikan sebagai `otp_demo` agar alur bisa
-diuji. Di produksi kode itu tidak dikembalikan; integrasi email perlu ditambahkan
-sebelum registrasi publik dipakai.
+Registrasi memakai OTP 6 angka yang berlaku 10 menit. OTP dikirim ke alamat
+email yang didaftarkan melalui Resend atau SMTP. Bila email belum dikonfigurasi
+dan `OTP_DEMO=1`, kode demo dikembalikan sebagai `otp_demo` agar alur lokal bisa
+diuji. Begitu email dikonfigurasi, kode demo tidak lagi ditampilkan.
+
+Konfigurasi Resend memakai `EMAIL_FROM` dan `RESEND_API_KEY`. Konfigurasi SMTP
+memakai `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, dan
+`SMTP_PASS`. Untuk Gmail, `SMTP_PASS` harus berupa App Password. Jangan commit
+kredensial email.
 
 ## E-Sertifikat
 
