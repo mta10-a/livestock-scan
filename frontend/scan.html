@@ -200,7 +200,8 @@
         location.href = 'hasil.html';
       } catch (err) {
         clearInterval(jam);
-        el('teks-proses').textContent = 'Analisis gagal';
+        const tidakDikenali = err.data && err.data.status === 'tidak_dikenali';
+        el('teks-proses').textContent = tidakDikenali ? 'Foto tidak sesuai' : 'Analisis gagal';
         el('sub-proses').textContent = err.message;
         setPesan('pesan-proses', err.message + ' Kuota Anda tidak berkurang.');
         const ulang = document.createElement('button');

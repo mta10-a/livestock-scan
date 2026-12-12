@@ -322,9 +322,18 @@ function authPeran(...izin) {
 }
 
 const OTP_TTL_MS = 10 * 60 * 1000;
+const AKUN_DEMO = new Set(['admin@livestockhealth.id', 'dokter@livestockhealth.id']);
 
 function kodeOtp() {
   return String(crypto.randomInt(100000, 1000000));
+}
+
+function otpLoginAktif() {
+  return process.env.OTP_LOGIN === '1' && emailSiap();
+}
+
+function akunDemo(email) {
+  return AKUN_DEMO.has(String(email || '').trim().toLowerCase());
 }
 
 function otpDemo(kode) {
@@ -342,6 +351,15 @@ function simpanOtp(userId, email, kode) {
      WHERE id = ?`
   ).run(bcrypt.hashSync(kode, 8), kedaluwarsa, userId);
   return { email, kedaluwarsa, kode_demo: otpDemo(kode) };
+}
+
+function simpanOtpLogin(userId, email, kode) {
+  const kedaluwarsa = new Date(Date.now() + OTP_TTL_MS).toISOString();
+  db.prepare(
+    `UPDATE users SET otp_hash = ?, otp_expires_at = ?, otp_attempts = 0
+     WHERE id = ?`
+  ).run(bcrypt.hashSync(kode, 8), kedaluwarsa, userId);
+  return { email, kedaluwarsa };
 }
 
 app.post('/api/register', batasiPercobaan, async (req, res) => {
@@ -476,7 +494,7 @@ app.post('/api/register/kirim-ulang', batasiPercobaan, async (req, res) => {
   });
 });
 
-app.post('/api/login', batasiPercobaan, (req, res) => {
+app.post('/api/login', batasiPercobaan, async (req, res) => {
   const body = bodyJson(req);
   const email = String(body.email || '').trim().toLowerCase();
   const password = String(body.password || '');
@@ -498,10 +516,69 @@ app.post('/api/login', batasiPercobaan, (req, res) => {
   }
 
   const id = Number(user.id);
+
+  if (otpLoginAktif() && !akunDemo(email)) {
+    const kode = kodeOtp();
+    simpanOtpLogin(id, email, kode);
+    try {
+      await kirimOtp(email, kode);
+    } catch (err) {
+      console.error('[backend] gagal mengirim OTP login:', err.message);
+      return res.status(502).json({ error: 'Gagal mengirim kode OTP ke email. Coba lagi.' });
+    }
+    catatLog(id, 'login_otp', `Kode OTP login untuk ${email}`);
+    return res.json({
+      butuh_otp_login: true,
+      email,
+      pesan: 'Kode OTP sudah dikirim ke email Anda.',
+    });
+  }
+
   const token = buatToken(user);
   pasangCookieToken(res, token);
   catatLog(id, 'login', `Masuk sebagai ${user.peran}`);
   res.json({ token, user: dataPengguna(id) });
+});
+
+app.post('/api/login/verifikasi', batasiPercobaan, (req, res) => {
+  const body = bodyJson(req);
+  const email = String(body.email || '').trim().toLowerCase();
+  const otp = String(body.otp || '').trim();
+
+  if (!emailValid(email) || !/^[0-9]{6}$/.test(otp)) {
+    return res.status(400).json({ error: 'Email atau kode OTP tidak valid.' });
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  if (!user) return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+  if (user.status !== 'aktif') {
+    return res.status(403).json({
+      error: 'Akun belum diverifikasi. Masukkan kode OTP pendaftaran terlebih dahulu.',
+      butuh_verifikasi: true,
+      email,
+    });
+  }
+  if (!user.otp_hash || !user.otp_expires_at) {
+    return res.status(400).json({ error: 'Kode OTP tidak tersedia. Masuk kembali untuk meminta kode baru.' });
+  }
+  if (new Date(user.otp_expires_at).getTime() < Date.now()) {
+    return res.status(410).json({ error: 'Kode OTP sudah kedaluwarsa. Masuk kembali untuk meminta kode baru.' });
+  }
+  if (Number(user.otp_attempts) >= 5) {
+    return res.status(429).json({ error: 'Terlalu banyak percobaan OTP. Masuk kembali untuk meminta kode baru.' });
+  }
+  if (!bcrypt.compareSync(otp, user.otp_hash)) {
+    db.prepare('UPDATE users SET otp_attempts = otp_attempts + 1 WHERE id = ?').run(user.id);
+    return res.status(401).json({ error: 'Kode OTP salah.' });
+  }
+
+  db.prepare(
+    'UPDATE users SET otp_hash = NULL, otp_expires_at = NULL, otp_attempts = 0 WHERE id = ?'
+  ).run(user.id);
+  const token = buatToken(user);
+  pasangCookieToken(res, token);
+  catatLog(user.id, 'login_otp_verifikasi', `Login OTP berhasil untuk ${email}`);
+  res.json({ token, user: dataPengguna(user.id), pesan: 'Kode OTP benar.' });
 });
 
 app.post('/api/logout', auth, (req, res) => {
@@ -763,6 +840,14 @@ app.post('/api/scan', auth, unggah.single('gambar'), async (req, res) => {
       ? 'Analisis melebihi batas 10 detik.'
       : `Layanan AI (Flask) tidak dapat dihubungi di ${FLASK_URL}.`;
     return res.status(502).json({ error: `${pesan} Kuota scan Anda tidak berkurang.` });
+  }
+
+  if (prediksi.status === 'tidak_dikenali') {
+    return res.status(422).json({
+      error: prediksi.pesan || 'Foto tidak terlihat seperti ternak. Ambil ulang foto bagian tubuh ternak yang jelas.',
+      status: 'tidak_dikenali',
+      sisa_scan: Number(user.sisa_scan),
+    });
   }
 
   const confidence = Number(prediksi.confidence) || 0;
