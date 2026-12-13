@@ -718,9 +718,11 @@ input.cari:focus { outline: none; border-color: var(--hijau); box-shadow: 0 0 0 
     min-height: 76px;
     padding-inline: max(32px, calc((100% - 1200px) / 2));
     gap: 12px;
-    position: sticky;
+    position: fixed;
     top: 0;
-    z-index: 30;
+    left: 0;
+    right: 0;
+    z-index: 40;
     backdrop-filter: blur(8px);
   }
   .logo { width: 40px; height: 40px; }
@@ -728,7 +730,8 @@ input.cari:focus { outline: none; border-color: var(--hijau); box-shadow: 0 0 0 
   .kunci-bilah .sub { font-size: 11px; }
 
   #nav-bawah { display: none; }
-  .konten { overflow: visible; padding: 34px 32px 60px; }
+  .konten { overflow: visible; padding: 110px 32px 60px; }
+  .konten.tanpa-nav { padding-top: 34px; }
 
   .nav-atas {
     display: flex;
