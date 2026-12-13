@@ -23,6 +23,10 @@ ai-service/model/.cache/
 Thumbs.db
 desktop.ini
 
+# Berkas pendukung lokal (tidak diikutkan ke repositori)
+docs/
+presentasi/
+
 # Kunci API (jangan pernah di-commit)
 ai-service/.gemini-key
 .env

@@ -724,10 +724,53 @@ async function main() {
     JSON.stringify(r.data).slice(0, 160)
   );
 
-  for (const berkas of ['peta.html', 'konsultasi.html', 'sertifikat.html', 'admin.html', 'token.html', 'bayar.html']) {
+  for (const berkas of ['peta.html', 'konsultasi.html', 'sertifikat.html', 'admin.html', 'token.html', 'bayar.html', 'lupa-password.html']) {
     const h = await fetch(`${B1}/${berkas}`);
     cek(`Halaman ${berkas} tersaji`, h.status === 200, String(h.status));
   }
+
+  r = await kirim(B1, '/api/lupa-password', { method: 'POST', body: { email: emailB } });
+  const otpReset = r.data.otp_demo;
+  cek(
+    'Lupa password mengirim OTP reset',
+    r.status === 200 && /^[0-9]{6}$/.test(String(otpReset || '')),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/lupa-password', { method: 'POST', body: { email: 'tidak-terdaftar@mail.com' } });
+  cek(
+    'Lupa password email tidak terdaftar tetap respons umum',
+    r.status === 200 && !r.data.otp_demo && /jika email terdaftar/i.test(String(r.data.pesan || '')),
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/lupa-password', { method: 'POST', body: { email: 'admin@livestockhealth.id' } });
+  cek(
+    'Lupa password akun demo diblokir tanpa kode',
+    r.status === 200 && !r.data.otp_demo,
+    JSON.stringify(r.data).slice(0, 160)
+  );
+
+  r = await kirim(B1, '/api/lupa-password/verifikasi', {
+    method: 'POST',
+    body: { email: emailB, otp: '000000', password: 'baru12345' },
+  });
+  cek('Lupa password OTP salah -> 401', r.status === 401, String(r.status));
+
+  r = await kirim(B1, '/api/lupa-password/verifikasi', {
+    method: 'POST',
+    body: { email: emailB, otp: otpReset, password: 'baru12345' },
+  });
+  cek('Lupa password OTP benar -> kata sandi diperbarui', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/login', { method: 'POST', body: { email: emailB, password: 'rahasia123' } });
+  cek('Login kata sandi lama setelah reset -> 401', r.status === 401, String(r.status));
+
+  r = await kirim(B1, '/api/login', { method: 'POST', body: { email: emailB, password: 'baru12345' } });
+  cek('Login kata sandi baru setelah reset -> 200', r.status === 200 && !!r.data.token, String(r.status));
+
+  r = await kirim(B1, '/api/me', { token: tokenB });
+  cek('Token lama tidak berlaku setelah reset -> 401', r.status === 401, String(r.status));
 
   const anakUji = angkatBackendUji();
   try {

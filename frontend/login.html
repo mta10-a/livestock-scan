@@ -31,6 +31,10 @@
           <input id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required />
         </div>
 
+        <p class="kecil" style="text-align:right;margin:-6px 0 14px">
+          <a class="tautan-kecil" id="tautan-lupa" href="lupa-password.html">Lupa kata sandi?</a>
+        </p>
+
         <p class="pesan" id="pesan" role="alert"></p>
 
         <button class="tombol mtk" id="tombol-masuk" type="submit">Masuk</button>
@@ -43,12 +47,92 @@
           Akun baru mendapat <b class="tebal" style="color:var(--hijau)">3x scan gratis</b>.
         </p>
       </form>
+
+      <div class="kartu" id="bagian-otp" hidden style="width:100%;padding:26px 22px">
+        <h1 class="judul">Verifikasi OTP</h1>
+        <p class="subjudul" style="margin-bottom:18px">Masukkan 6 angka yang dikirim ke email <span id="email-otp" class="tebal"></span>.</p>
+        <div class="medan">
+          <label for="otp">Kode OTP</label>
+          <input id="otp" type="text" inputmode="numeric" maxlength="6" placeholder="6 angka" autocomplete="one-time-code" required />
+        </div>
+        <div class="catatan netral" id="info-otp" style="margin-bottom:14px"></div>
+        <p class="pesan" id="pesan-otp" role="alert"></p>
+        <button class="tombol mtk" id="tombol-verifikasi-login" type="button">Verifikasi dan masuk</button>
+        <button class="tombol polos mtk" id="tombol-kirim-ulang-login" type="button">Kirim ulang kode</button>
+        <p class="kecil teks-tengah" style="margin-top:15px">
+          <a class="tautan-kecil" href="login.html">Kembali ke halaman masuk</a>
+        </p>
+      </div>
     </div>
   </div>
 
   <script src="app.js"></script>
   <script>
     pasangLogo();
+
+    if (new URLSearchParams(location.search).get('reset') === '1') {
+      setPesan('pesan', 'Kata sandi berhasil diperbarui. Silakan masuk.', 'sukses');
+    }
+
+    let emailLogin = '';
+    let passwordLogin = '';
+
+    function tampilkanOtpLogin(email, info) {
+      emailLogin = email;
+      el('form-masuk').hidden = true;
+      el('bagian-otp').hidden = false;
+      el('email-otp').textContent = email;
+      el('info-otp').textContent = info || 'Kode OTP berlaku 10 menit.';
+      el('otp').focus();
+    }
+
+    async function verifikasiLogin() {
+      setPesan('pesan-otp', '');
+      const otp = el('otp').value.trim();
+      if (!/^[0-9]{6}$/.test(otp)) return setPesan('pesan-otp', 'Masukkan 6 angka kode OTP.');
+
+      const tombol = el('tombol-verifikasi-login');
+      tombol.disabled = true;
+      tombol.textContent = 'Memverifikasi…';
+      try {
+        const hasil = await api('/api/login/verifikasi', { method: 'POST', body: { email: emailLogin, otp } });
+        try { localStorage.setItem('peran_lhs', hasil.user?.peran || 'peternak'); } catch {}
+        location.replace('beranda.html');
+      } catch (err) {
+        setPesan('pesan-otp', err.message);
+      } finally {
+        tombol.disabled = false;
+        tombol.textContent = 'Verifikasi dan masuk';
+      }
+    }
+
+    async function kirimUlangLogin() {
+      setPesan('pesan-otp', '');
+      if (!emailLogin || !passwordLogin) {
+        setPesan('pesan-otp', 'Kembali ke halaman masuk untuk meminta kode baru.');
+        return;
+      }
+
+      const tombol = el('tombol-kirim-ulang-login');
+      tombol.disabled = true;
+      tombol.textContent = 'Mengirim…';
+      try {
+        const hasil = await api('/api/login', { method: 'POST', body: { email: emailLogin, password: passwordLogin } });
+        if (hasil.butuh_otp_login) {
+          el('otp').value = '';
+          el('info-otp').textContent = 'Kode OTP baru sudah dikirim. Periksa email dan folder spam. Kode berlaku 10 menit.';
+          setPesan('pesan-otp', hasil.pesan || 'Kode OTP baru sudah dikirim.');
+          return;
+        }
+        try { localStorage.setItem('peran_lhs', hasil.user?.peran || 'peternak'); } catch {}
+        location.replace('beranda.html');
+      } catch (err) {
+        setPesan('pesan-otp', err.message);
+      } finally {
+        tombol.disabled = false;
+        tombol.textContent = 'Kirim ulang kode';
+      }
+    }
 
     el('form-masuk').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -65,6 +149,11 @@
 
       try {
         const masuk = await api('/api/login', { method: 'POST', body: { email, password } });
+        if (masuk.butuh_otp_login) {
+          passwordLogin = password;
+          tampilkanOtpLogin(masuk.email || email, 'Kode OTP dikirim ke email. Periksa email dan folder spam. Kode berlaku 10 menit.');
+          return;
+        }
         try { localStorage.setItem('peran_lhs', masuk.user?.peran || 'peternak'); } catch {}
         location.replace('beranda.html');
       } catch (err) {
@@ -77,6 +166,20 @@
         tombol.disabled = false;
         tombol.textContent = 'Masuk';
       }
+    });
+
+    el('tautan-lupa').addEventListener('click', (e) => {
+      const email = el('email').value.trim();
+      if (email) {
+        e.preventDefault();
+        location.href = 'lupa-password.html?email=' + encodeURIComponent(email);
+      }
+    });
+
+    el('tombol-verifikasi-login').addEventListener('click', verifikasiLogin);
+    el('tombol-kirim-ulang-login').addEventListener('click', kirimUlangLogin);
+    el('otp').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') verifikasiLogin();
     });
   </script>
 </body>

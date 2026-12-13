@@ -6,6 +6,42 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
 
+function muatEnv() {
+  if (process.env.VERCEL || process.env.ABAIKAN_DOTENV === '1') return;
+  const kandidat = [
+    path.join(__dirname, '..', '.env'),
+    path.join(__dirname, '.env'),
+  ];
+  for (const berkas of kandidat) {
+    let isi;
+    try {
+      isi = fs.readFileSync(berkas, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const baris of isi.split(/\r?\n/)) {
+      const potong = baris.trim();
+      if (!potong || potong.startsWith('#')) continue;
+      const samaDengan = potong.indexOf('=');
+      if (samaDengan < 1) continue;
+      const kunci = potong.slice(0, samaDengan).trim();
+      let nilai = potong.slice(samaDengan + 1).trim();
+      if (
+        (nilai.startsWith('"') && nilai.endsWith('"')) ||
+        (nilai.startsWith("'") && nilai.endsWith("'"))
+      ) {
+        nilai = nilai.slice(1, -1);
+      }
+      if (!(kunci in process.env)) {
+        process.env[kunci] = nilai;
+      }
+    }
+    break;
+  }
+}
+
+muatEnv();
+
 const { db, DIR_DATA } = require('./db');
 const { rekomendasiUntuk } = require('./rekomendasi');
 const { catatLog } = require('./log');
@@ -362,6 +398,15 @@ function simpanOtpLogin(userId, email, kode) {
   return { email, kedaluwarsa };
 }
 
+function simpanOtpReset(userId, kode) {
+  const kedaluwarsa = new Date(Date.now() + OTP_TTL_MS).toISOString();
+  db.prepare(
+    `INSERT OR REPLACE INTO reset_password (user_id, otp_hash, expires_at, attempts, created_at)
+     VALUES (?, ?, ?, 0, datetime('now'))`
+  ).run(userId, bcrypt.hashSync(kode, 8), kedaluwarsa);
+  return { kedaluwarsa, kode_demo: otpDemo(kode) };
+}
+
 app.post('/api/register', batasiPercobaan, async (req, res) => {
   const body = bodyJson(req);
   const nama = String(body.nama || '').trim();
@@ -492,6 +537,89 @@ app.post('/api/register/kirim-ulang', batasiPercobaan, async (req, res) => {
       ? 'Kode OTP baru sudah dikirim ke email Anda.'
       : 'Kode OTP baru sudah dibuat.',
   });
+});
+
+app.post('/api/lupa-password', batasiPercobaan, async (req, res) => {
+  const email = String(bodyJson(req).email || '').trim().toLowerCase();
+  if (!emailValid(email)) return res.status(400).json({ error: 'Format email tidak valid.' });
+
+  const pakaiEmail = emailSiap();
+  if (!pakaiEmail && process.env.OTP_DEMO !== '1') {
+    return res.status(503).json({ error: 'Layanan email OTP belum dikonfigurasi.' });
+  }
+
+  const pesan = 'Jika email terdaftar, kode reset kata sandi sudah dikirim.';
+  const user = db.prepare('SELECT id, status FROM users WHERE email = ?').get(email);
+  if (!user || user.status !== 'aktif' || akunDemo(email)) {
+    return res.json({ pesan });
+  }
+
+  const id = Number(user.id);
+  const kode = kodeOtp();
+  const otp = simpanOtpReset(id, kode);
+
+  if (pakaiEmail) {
+    try {
+      await kirimOtp(email, kode, 'reset');
+    } catch (err) {
+      console.error('[backend] gagal mengirim OTP reset:', err.message);
+      return res.status(502).json({ error: 'Gagal mengirim kode reset ke email. Coba lagi.' });
+    }
+  }
+
+  catatLog(id, 'lupa_password_otp', `Kode reset kata sandi untuk ${email}`);
+  res.json({
+    email,
+    otp_demo: otp.kode_demo,
+    pesan: pakaiEmail
+      ? 'Kode reset kata sandi sudah dikirim ke email Anda.'
+      : 'Kode reset kata sandi sudah dibuat.',
+  });
+});
+
+app.post('/api/lupa-password/verifikasi', batasiPercobaan, (req, res) => {
+  const body = bodyJson(req);
+  const email = String(body.email || '').trim().toLowerCase();
+  const otp = String(body.otp || '').trim();
+  const password = String(body.password || '');
+
+  if (!emailValid(email) || !/^[0-9]{6}$/.test(otp)) {
+    return res.status(400).json({ error: 'Email atau kode OTP tidak valid.' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
+  }
+
+  const user = db.prepare('SELECT id, status FROM users WHERE email = ?').get(email);
+  if (!user || user.status !== 'aktif' || akunDemo(email)) {
+    return res.status(400).json({ error: 'Kode OTP salah atau sudah kedaluwarsa.' });
+  }
+
+  const reset = db.prepare('SELECT * FROM reset_password WHERE user_id = ?').get(user.id);
+  if (!reset) {
+    return res.status(400).json({ error: 'Kode OTP tidak tersedia. Minta kode baru.' });
+  }
+  if (new Date(reset.expires_at).getTime() < Date.now()) {
+    db.prepare('DELETE FROM reset_password WHERE user_id = ?').run(user.id);
+    return res.status(410).json({ error: 'Kode OTP sudah kedaluwarsa. Minta kode baru.' });
+  }
+  if (Number(reset.attempts) >= 5) {
+    return res.status(429).json({ error: 'Terlalu banyak percobaan OTP. Minta kode baru.' });
+  }
+  if (!bcrypt.compareSync(otp, reset.otp_hash)) {
+    db.prepare('UPDATE reset_password SET attempts = attempts + 1 WHERE user_id = ?').run(user.id);
+    return res.status(401).json({ error: 'Kode OTP salah.' });
+  }
+
+  const hash = bcrypt.hashSync(password, 10);
+  db.prepare(
+    `UPDATE users SET password_hash = ?, token_version = token_version + 1,
+     otp_hash = NULL, otp_expires_at = NULL, otp_attempts = 0 WHERE id = ?`
+  ).run(hash, user.id);
+  db.prepare('DELETE FROM reset_password WHERE user_id = ?').run(user.id);
+  res.clearCookie(NAMA_COOKIE, { httpOnly: true, sameSite: 'lax', path: '/' });
+  catatLog(user.id, 'reset_password', `Kata sandi ${email} diperbarui`);
+  res.json({ pesan: 'Kata sandi berhasil diperbarui. Silakan masuk.' });
 });
 
 app.post('/api/login', batasiPercobaan, async (req, res) => {

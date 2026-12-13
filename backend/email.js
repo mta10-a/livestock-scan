@@ -10,14 +10,20 @@ function emailSiap() {
   return Boolean(process.env.SMTP_HOST && ALAMAT_PENGIRIM);
 }
 
-function isiPesan(kode) {
+function isiPesan(kode, jenis = 'verifikasi') {
+  const reset = jenis === 'reset';
+  const pembuka = reset ? 'Kode OTP untuk mengatur ulang kata sandi akun Anda:' : 'Kode OTP untuk verifikasi akun Anda:';
+  const penutup = reset
+    ? 'Jika Anda tidak meminta pengaturan ulang kata sandi, abaikan email ini.'
+    : 'Jika Anda tidak mendaftar, abaikan email ini.';
+
   const teks = [
     'LivestockHealth Scan',
     '',
     `Kode OTP Anda: ${kode}`,
     '',
     'Kode berlaku 10 menit. Jangan bagikan kode ini kepada siapa pun.',
-    'Jika Anda tidak mendaftar, abaikan email ini.',
+    penutup,
   ].join('\n');
 
   const html = `<!doctype html>
@@ -25,10 +31,10 @@ function isiPesan(kode) {
   <body style="margin:0;padding:24px;background:#f4f6f3;font-family:Arial,sans-serif;color:#1f2933">
     <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #dfe6dc;border-radius:12px;padding:28px">
       <div style="font-size:18px;font-weight:700;color:#17633f;margin-bottom:20px">LivestockHealth Scan</div>
-      <p style="margin:0 0 12px">Kode OTP untuk verifikasi akun Anda:</p>
+      <p style="margin:0 0 12px">${pembuka}</p>
       <div style="font-size:34px;font-weight:700;letter-spacing:8px;color:#17633f;margin:18px 0;padding:16px 20px;background:#eef6f0;border-radius:10px;text-align:center">${kode}</div>
       <p style="margin:0 0 8px">Kode berlaku 10 menit.</p>
-      <p style="margin:0;color:#5b6770;font-size:13px">Jangan bagikan kode ini kepada siapa pun. Jika Anda tidak mendaftar, abaikan email ini.</p>
+      <p style="margin:0;color:#5b6770;font-size:13px">Jangan bagikan kode ini kepada siapa pun. ${penutup}</p>
     </div>
   </body>
 </html>`;
@@ -36,8 +42,11 @@ function isiPesan(kode) {
   return { teks, html };
 }
 
-async function kirimLewatResend(email, kode) {
-  const pesan = isiPesan(kode);
+async function kirimLewatResend(email, kode, jenis = 'verifikasi') {
+  const pesan = isiPesan(kode, jenis);
+  const subjek = jenis === 'reset'
+    ? 'Kode Reset Kata Sandi LivestockHealth Scan'
+    : 'Kode OTP LivestockHealth Scan';
   const respons = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -47,7 +56,7 @@ async function kirimLewatResend(email, kode) {
     body: JSON.stringify({
       from: ALAMAT_PENGIRIM,
       to: [email],
-      subject: 'Kode OTP LivestockHealth Scan',
+      subject: subjek,
       text: pesan.teks,
       html: pesan.html,
     }),
@@ -82,22 +91,25 @@ function ambilPengirimSmtp() {
   return pengirimSmtp;
 }
 
-async function kirimLewatSmtp(email, kode) {
-  const pesan = isiPesan(kode);
+async function kirimLewatSmtp(email, kode, jenis = 'verifikasi') {
+  const pesan = isiPesan(kode, jenis);
+  const subjek = jenis === 'reset'
+    ? 'Kode Reset Kata Sandi LivestockHealth Scan'
+    : 'Kode OTP LivestockHealth Scan';
   await ambilPengirimSmtp().sendMail({
     from: ALAMAT_PENGIRIM,
     to: email,
-    subject: 'Kode OTP LivestockHealth Scan',
+    subject: subjek,
     text: pesan.teks,
     html: pesan.html,
   });
 }
 
-async function kirimOtp(email, kode) {
+async function kirimOtp(email, kode, jenis = 'verifikasi') {
   let galatResend;
   if (process.env.RESEND_API_KEY) {
     try {
-      await kirimLewatResend(email, kode);
+      await kirimLewatResend(email, kode, jenis);
       return;
     } catch (err) {
       galatResend = err;
@@ -106,7 +118,7 @@ async function kirimOtp(email, kode) {
   }
 
   if (process.env.SMTP_HOST) {
-    await kirimLewatSmtp(email, kode);
+    await kirimLewatSmtp(email, kode, jenis);
     return;
   }
 
