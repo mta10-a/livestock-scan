@@ -55,6 +55,8 @@ AMBANG_MAKANAN = float(os.environ.get("AMBANG_MAKANAN", 0.15))
 AMBANG_MAKANAN_TOTAL = float(os.environ.get("AMBANG_MAKANAN_TOTAL", 0.30))
 AMBANG_BANGUNAN = float(os.environ.get("AMBANG_BANGUNAN", 0.15))
 AMBANG_BANGUNAN_TOTAL = float(os.environ.get("AMBANG_BANGUNAN_TOTAL", 0.30))
+AMBANG_KEMIRIPAN_SPESIES = float(os.environ.get("AMBANG_KEMIRIPAN_SPESIES", 0.16))
+AMBANG_BEDA_SPESIES = float(os.environ.get("AMBANG_BEDA_SPESIES", 0.55))
 MAKS_PIKSEL = int(os.environ.get("MAKS_PIKSEL", 40_000_000))
 MAKS_SISI = int(os.environ.get("MAKS_SISI", 10_000))
 Image.MAX_IMAGE_PIXELS = MAKS_PIKSEL
@@ -115,7 +117,7 @@ LABEL_MAKANAN = {
     "orange", "lemon", "fig", "pineapple", "banana", "jackfruit",
     "custard apple", "pomegranate", "espresso", "cup", "eggnog",
     "coffee mug", "beer glass", "wine bottle", "water bottle", "pop bottle",
-    "bakery", "confectionery", "grocery store", "butcher shop",
+    "bakery", "confectionery", "grocery store",
     "rotisserie", "wooden spoon", "spatula", "waffle iron", "toaster",
 }
 
@@ -131,7 +133,7 @@ HEWAN_COCO = {
     "elephant", "bear", "zebra", "giraffe",
 }
 
-HEWAN_TERNAK_COCO = {"bird", "horse", "sheep", "cow"}
+HEWAN_TERNAK_COCO = {"bird", "sheep", "cow"}
 
 KATA_HEWAN_BUKAN_TERNAK = (
     "dog", "terrier", "hound", "retriever", "spaniel", "poodle",
@@ -139,16 +141,31 @@ KATA_HEWAN_BUKAN_TERNAK = (
     "setter", "wolf", "fox", "dingo", "coyote", "hyena", "jackal",
     "cat", "tabby", "siamese", "persian", "lynx", "cougar", "leopard",
     "jaguar", "cheetah", "lion", "tiger", "puma", "ocelot", "serval",
+    "horse", "sorrel", "zebra", "donkey", "elephant", "bear", "giraffe",
+    "monkey", "baboon", "macaque", "chimpanzee", "gorilla", "orangutan",
+    "rabbit", "hare", "hamster", "guinea pig", "squirrel", "kangaroo",
+    "koala", "panda", "deer", "gazelle", "impala", "antelope",
+    "goldfish", "shark", "snake", "lizard", "turtle", "crocodile",
 )
 
 OBJEK_BUKAN_TERNAK_COCO = {
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train",
     "truck", "boat", "traffic light", "fire hydrant", "stop sign",
     "parking meter", "bench", "backpack", "umbrella", "handbag", "tie",
-    "suitcase", "bottle", "wine glass", "fork", "knife", "spoon", "chair",
-    "couch", "bed", "toilet", "tv", "laptop", "mouse", "remote", "keyboard",
-    "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator",
-    "book", "clock", "vase", "scissors", "hair drier", "toothbrush",
+    "suitcase", "sports ball", "kite", "baseball bat", "baseball glove",
+    "skateboard", "surfboard", "tennis racket", "bottle", "wine glass",
+    "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich",
+    "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake",
+    "chair", "couch", "potted plant", "bed", "dining table", "toilet",
+    "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator", "book",
+    "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush",
+}
+
+OBJEK_MAKANAN_COCO = {
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl",
+    "banana", "apple", "sandwich", "orange", "broccoli", "carrot",
+    "hot dog", "pizza", "donut", "cake", "dining table",
 }
 
 class ModelKlasifikasi:
@@ -175,7 +192,36 @@ class ModelKlasifikasi:
         teratas = urut[0]
         return self.kelas[teratas], float(peluang[teratas]), peringkat
 
+class ModelSpesies:
+
+    def __init__(self, berkas: Path):
+        isi = np.load(berkas, allow_pickle=False)
+        self.W = isi["W"].astype(np.float32)
+        self.b = isi["b"].astype(np.float32)
+        self.suhu = float(isi["suhu"])
+        self.kelas = [str(k) for k in isi["kelas"]]
+        self.prototipe = {
+            sp: isi[f"proto_{sp}"].astype(np.float32)
+            for sp in self.kelas
+            if f"proto_{sp}" in isi.files
+        }
+
+    def evaluasi(self, embedding: np.ndarray) -> tuple[str, float, dict[str, float], dict[str, float]]:
+        logits = (embedding @ self.W + self.b) / self.suhu
+        logits = logits - logits.max()
+        exp = np.exp(logits)
+        peluang = exp / exp.sum()
+        prob = {self.kelas[i]: float(peluang[i]) for i in range(len(self.kelas))}
+        teratas = max(prob, key=prob.get)
+        kemiripan = {
+            sp: float((proto @ embedding).max()) if len(proto) else 0.0
+            for sp, proto in self.prototipe.items()
+        }
+        return teratas, prob[teratas], prob, kemiripan
+
+
 MODEL: dict[str, ModelKlasifikasi] = {}
+MODEL_SPESIES: ModelSpesies | None = None
 METADATA: dict = {}
 LABELS_IMAGENET: list[str] = []
 
@@ -192,7 +238,7 @@ LABEL_HEWAN_BUKAN_TERNAK = {
 
 def siapkan_model() -> None:
 
-    global METADATA
+    global METADATA, MODEL_SPESIES
     berkas_meta = MODEL_DIR / "metadata.json"
     if berkas_meta.exists():
         try:
@@ -207,6 +253,14 @@ def siapkan_model() -> None:
                 MODEL[spesies] = ModelKlasifikasi(spesies, berkas)
             except Exception as e:
                 print(f"[ai-service] gagal memuat model {spesies}: {e}")
+
+    berkas_spesies = MODEL_DIR / "spesies.npz"
+    if berkas_spesies.exists():
+        try:
+            MODEL_SPESIES = ModelSpesies(berkas_spesies)
+        except Exception as e:
+            MODEL_SPESIES = None
+            print(f"[ai-service] gagal memuat model spesies: {e}")
 
 def ambil_embedder():
 
@@ -331,11 +385,10 @@ def ambil_detektor_objek():
         return None
     return _DETEKTOR
 
-def deteksi_objek_bukan_ternak(rgb: Image.Image) -> bool:
-
+def deteksi_coco(rgb: Image.Image) -> list[tuple[str, float]]:
     detektor = ambil_detektor_objek()
     if detektor is None:
-        return False
+        return []
     try:
         import mediapipe as mp
         hasil = detektor.detect(
@@ -343,67 +396,79 @@ def deteksi_objek_bukan_ternak(rgb: Image.Image) -> bool:
         )
         deteksi = hasil.detections
     except Exception:
-        return False
+        return []
 
-    ada_hewan = False
-    ada_objek = False
+    daftar = []
     for item in deteksi:
         if not item.categories:
             continue
         kategori = item.categories[0]
-        nama = str(kategori.category_name or "")
-        skor = float(kategori.score)
-        if nama in HEWAN_COCO and skor >= 0.20:
-            ada_hewan = True
-        if nama in OBJEK_BUKAN_TERNAK_COCO and skor >= 0.50:
-            ada_objek = True
+        daftar.append((str(kategori.category_name or ""), float(kategori.score)))
+    return daftar
 
-    return ada_objek and not ada_hewan
+def deteksi_objek_bukan_ternak(
+    rgb: Image.Image,
+    objek_coco: list[tuple[str, float]] | None = None,
+    cocok_dataset: bool = False,
+) -> str | None:
+    if objek_coco is None:
+        objek_coco = deteksi_coco(rgb)
+    if not objek_coco:
+        return None
 
-def deteksi_hewan_bukan_ternak(rgb: Image.Image, kategori: list[tuple[str, float]] | None = None) -> bool:
+    ada_ternak = any(nama in HEWAN_TERNAK_COCO and skor >= 0.25 for nama, skor in objek_coco)
+    if ada_ternak:
+        return None
+
+    for nama, skor in objek_coco:
+        if nama == "person" and skor >= (0.55 if cocok_dataset else 0.35):
+            return "manusia"
+        if nama in OBJEK_MAKANAN_COCO and skor >= 0.45:
+            return "objek"
+        if not cocok_dataset and nama in OBJEK_BUKAN_TERNAK_COCO and skor >= 0.40:
+            return "objek"
+    return None
+
+def deteksi_hewan_bukan_ternak(
+    rgb: Image.Image,
+    kategori: list[tuple[str, float]] | None = None,
+    objek_coco: list[tuple[str, float]] | None = None,
+    cocok_dataset: bool = False,
+) -> bool:
+    if objek_coco is None:
+        objek_coco = deteksi_coco(rgb)
+    ada_ternak = any(nama in HEWAN_TERNAK_COCO and skor >= 0.25 for nama, skor in objek_coco)
+    if ada_ternak:
+        return False
+
+    hewan_coco_lain = any(
+        nama in HEWAN_COCO and nama not in HEWAN_TERNAK_COCO and skor >= 0.55
+        for nama, skor in objek_coco
+    )
+    if hewan_coco_lain and not cocok_dataset:
+        return True
 
     if kategori is None:
         kategori = klasifikasi_imagenet(rgb)
     if not kategori:
         return False
 
-    skor_hewan = 0.0
-    label_kuat = False
-    for label, skor in kategori:
-        if label in LABEL_HEWAN_BUKAN_TERNAK:
-            skor_hewan += skor
-            if skor >= 0.25:
-                label_kuat = True
+    skor_hewan = sum(skor for label, skor in kategori if label in LABEL_HEWAN_BUKAN_TERNAK)
+    label_kuat = any(label in LABEL_HEWAN_BUKAN_TERNAK and skor >= 0.30 for label, skor in kategori)
+    return (label_kuat or skor_hewan >= 0.40) and not cocok_dataset
 
-    if not label_kuat and skor_hewan < 0.30:
-        return False
+def cek_ketidaksesuaian_coco(spesies: str, objek_coco: list[tuple[str, float]]) -> str | None:
+    if not objek_coco:
+        return None
+    ada_mamalia_ternak = any(nama in ("cow", "sheep") and skor >= 0.45 for nama, skor in objek_coco)
+    ada_ayam = any(nama == "bird" and skor >= 0.45 for nama, skor in objek_coco)
 
-    detektor = ambil_detektor_objek()
-    if detektor is None:
-        return False
-    try:
-        import mediapipe as mp
-        hasil = detektor.detect(
-            mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(rgb))
-        )
-        deteksi = hasil.detections
-    except Exception:
-        return False
-
-    ada_ternak = False
-    hewan_lain = False
-    for item in deteksi:
-        if not item.categories:
-            continue
-        kategori = item.categories[0]
-        nama = str(kategori.category_name or "")
-        skor = float(kategori.score)
-        if nama in HEWAN_TERNAK_COCO and skor >= 0.20:
-            ada_ternak = True
-        if nama in HEWAN_COCO and nama not in HEWAN_TERNAK_COCO and skor >= 0.75:
-            hewan_lain = True
-
-    return hewan_lain and not ada_ternak
+    # COCO sering tertukar antara cow dan sheep untuk kambing/sapi, jadi bedakan unggas vs mamalia ternak di sini
+    if ada_ayam and not ada_mamalia_ternak and spesies != "ayam":
+        return "ayam"
+    if ada_mamalia_ternak and not ada_ayam and spesies == "ayam":
+        return "sapi atau kambing"
+    return None
 
 def praproses(isi: bytes):
 
@@ -493,11 +558,15 @@ def pendapat_gemini(rgb: Image.Image, spesies: str, penyakit: str, confidence: f
 
     perintah = (
         "Anda asisten kesehatan ternak untuk peternak Indonesia. "
-        f"Foto ini adalah seekor {spesies}. Model klasifikasi kami menyebut kemungkinan "
-        f"\"{penyakit}\" dengan keyakinan {round(confidence * 100)}%. "
-        "Perhatikan foto, lalu nilai apakah hasil itu masuk akal. "
-        "Gunakan bahasa Indonesia sederhana. "
+        f"Pengguna memilih jenis ternak \"{spesies}\" (pilihan valid hanya: sapi, kambing, ayam). "
+        f"Model klasifikasi kami menyebut kemungkinan \"{penyakit}\" dengan keyakinan {round(confidence * 100)}%. "
+        "Pertama, identifikasi objek pada foto secara objektif (jangan menganggap foto pasti sesuai pilihan pengguna). "
+        "Catatan khusus: jika pilihan adalah ayam, foto kotoran/feses ayam di alas kandang juga dianggap valid untuk ayam. "
+        "Jika foto adalah bagian tubuh dekat seperti hidung/mulut/kulit sapi, tetap identifikasi sebagai sapi, bukan kambing. "
+        "Kedua, nilai apakah hasil klasifikasi masuk akal menggunakan bahasa Indonesia sederhana. "
         "Balas HANYA satu objek JSON dengan kunci: "
+        "spesies_terdeteksi (pilih tepat satu: sapi, kambing, ayam, hewan_lain, bukan_ternak), "
+        "spesies_sesuai (true jika foto sesuai pilihan pengguna, false jika berbeda spesies atau bukan ternak), "
         "kesan (teks singkat), sejalan (true atau false), "
         "keyakinan (rendah, sedang, atau tinggi), "
         "penjelasan (2 sampai 3 kalimat), saran (paling banyak 3 kalimat singkat)."
@@ -564,8 +633,19 @@ def pendapat_gemini(rgb: Image.Image, spesies: str, penyakit: str, confidence: f
     if isinstance(saran, str):
         saran = [saran]
 
+    spesies_terdeteksi = str(data.get("spesies_terdeteksi") or "").strip().lower()
+    spesies_sesuai = data.get("spesies_sesuai")
+    if isinstance(spesies_sesuai, str):
+        spesies_sesuai = spesies_sesuai.strip().lower() in {"true", "ya", "yes", "1"}
+    elif spesies_sesuai is None:
+        spesies_sesuai = True
+    else:
+        spesies_sesuai = bool(spesies_sesuai)
+
     return {
         "sumber": f"gemini ({MODEL_GEMINI})",
+        "spesies_terdeteksi": spesies_terdeteksi,
+        "spesies_sesuai": spesies_sesuai,
         "kesan": str(data.get("kesan") or "").strip()[:120],
         "sejalan": sejalan,
         "keyakinan": str(data.get("keyakinan") or "").strip()[:20],
@@ -595,7 +675,9 @@ def health():
         pemeriksa_objek="aktif" if BERKAS_DETEKTOR.exists() else "tidak aktif",
         pemeriksa_bangunan="aktif" if LABELS_IMAGENET else "tidak aktif",
         pemeriksa_hewan="aktif" if LABEL_HEWAN_BUKAN_TERNAK and BERKAS_DETEKTOR.exists() else "tidak aktif",
+        verifikator_spesies="aktif" if MODEL_SPESIES is not None else "tidak aktif",
         ambang_tidak_dikenali=AMBANG_TIDAK_DIKENAL,
+        ambang_kemiripan_spesies=AMBANG_KEMIRIPAN_SPESIES,
         ambang_makanan=AMBANG_MAKANAN,
         ambang_makanan_total=AMBANG_MAKANAN_TOTAL,
         ambang_bangunan=AMBANG_BANGUNAN,
@@ -607,6 +689,34 @@ def siapkan_embedder_aktif() -> str:
     if not MODEL:
         return "tidak dipakai (mode dummy)"
     return "efficientnet_lite0.tflite" if BERKAS_EMBEDDER.exists() else "hilang"
+
+def balas_tidak_dikenali(
+    pesan: str,
+    spesies: str,
+    info: dict,
+    model_nama: str,
+    mulai: float,
+    fitur_visual: list[str] | None = None,
+    confidence: float = 0,
+    margin: float | None = None,
+    peringkat: list[dict] | None = None,
+):
+    durasi = round((time.perf_counter() - mulai) * 1000, 1)
+    return jsonify(
+        status="tidak_dikenali",
+        pesan=pesan,
+        spesies=spesies,
+        penyakit="Tidak dapat dikenali",
+        confidence=confidence,
+        margin=margin,
+        fitur_visual=fitur_visual if fitur_visual is not None else [pesan],
+        kualitas_foto=info,
+        peringkat=peringkat if peringkat is not None else [],
+        peringatan=True,
+        model=model_nama,
+        pendapat_kedua=None,
+        durasi_ms=durasi,
+    )
 
 @app.post("/predict")
 def predict():
@@ -633,85 +743,10 @@ def predict():
     except ValueError as e:
         return jsonify(error=str(e)), 400
 
-    kategori_imagenet = klasifikasi_imagenet(rgb)
-
-    if deteksi_makanan(rgb, kategori_imagenet):
-        durasi = round((time.perf_counter() - mulai) * 1000, 1)
-        return jsonify(
-            status="tidak_dikenali",
-            pesan="Foto terdeteksi makanan atau objek, bukan ternak. Ambil foto bagian tubuh ternak yang jelas.",
-            spesies=spesies,
-            penyakit="Tidak dapat dikenali",
-            confidence=0,
-            margin=None,
-            fitur_visual=["Foto terdeteksi makanan atau objek, bukan ternak"],
-            kualitas_foto=info,
-            peringkat=[],
-            peringatan=True,
-            model="pemeriksa-makanan",
-            pendapat_kedua=None,
-            durasi_ms=durasi,
-        )
-
-    if deteksi_bangunan(rgb, kategori_imagenet):
-        durasi = round((time.perf_counter() - mulai) * 1000, 1)
-        return jsonify(
-            status="tidak_dikenali",
-            pesan="Foto terdeteksi bangunan atau lingkungan, bukan ternak. Ambil foto bagian tubuh ternak yang jelas.",
-            spesies=spesies,
-            penyakit="Tidak dapat dikenali",
-            confidence=0,
-            margin=None,
-            fitur_visual=["Foto terdeteksi bangunan atau lingkungan, bukan ternak"],
-            kualitas_foto=info,
-            peringkat=[],
-            peringatan=True,
-            model="pemeriksa-bangunan",
-            pendapat_kedua=None,
-            durasi_ms=durasi,
-        )
-
-    if deteksi_objek_bukan_ternak(rgb):
-        durasi = round((time.perf_counter() - mulai) * 1000, 1)
-        return jsonify(
-            status="tidak_dikenali",
-            pesan="Foto terdeteksi objek, bukan ternak. Ambil foto bagian tubuh ternak yang jelas.",
-            spesies=spesies,
-            penyakit="Tidak dapat dikenali",
-            confidence=0,
-            margin=None,
-            fitur_visual=["Foto terdeteksi objek, bukan ternak"],
-            kualitas_foto=info,
-            peringkat=[],
-            peringatan=True,
-            model="pemeriksa-objek",
-            pendapat_kedua=None,
-            durasi_ms=durasi,
-        )
-
-    if deteksi_hewan_bukan_ternak(rgb, kategori_imagenet):
-        durasi = round((time.perf_counter() - mulai) * 1000, 1)
-        return jsonify(
-            status="tidak_dikenali",
-            pesan="Foto terdeteksi hewan selain ternak. Gunakan foto sapi, kambing, atau ayam.",
-            spesies=spesies,
-            penyakit="Tidak dapat dikenali",
-            confidence=0,
-            margin=None,
-            fitur_visual=["Foto terdeteksi hewan selain ternak"],
-            kualitas_foto=info,
-            peringkat=[],
-            peringatan=True,
-            model="pemeriksa-hewan",
-            pendapat_kedua=None,
-            durasi_ms=durasi,
-        )
-
     model = MODEL.get(spesies)
-    embedder = ambil_embedder() if model else None
-    fitur_visual: list[str] = []
-
-    if model and embedder is not None:
+    embedder = ambil_embedder() if (model or MODEL_SPESIES) else None
+    embedding = None
+    if embedder is not None:
         import mediapipe as mp
 
         gambar = potong_bingkai_gelap(rgb)
@@ -719,6 +754,109 @@ def predict():
             mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(gambar))
         )
         embedding = np.asarray(hasil.embeddings[0].embedding, dtype=np.float32)
+
+    pred_sp, prob_pred, prob_spesies, sim_spesies = (None, 0.0, {}, {})
+    if MODEL_SPESIES is not None and embedding is not None:
+        pred_sp, prob_pred, prob_spesies, sim_spesies = MODEL_SPESIES.evaluasi(embedding)
+
+    sim_terpilih = sim_spesies.get(spesies, 0.0)
+    cocok_dataset_kuat = pred_sp == spesies and sim_terpilih >= 0.35
+
+    objek_coco = deteksi_coco(rgb)
+    kategori_imagenet = klasifikasi_imagenet(rgb)
+
+    alasan_objek = deteksi_objek_bukan_ternak(rgb, objek_coco, cocok_dataset=cocok_dataset_kuat)
+    if alasan_objek == "manusia":
+        return balas_tidak_dikenali(
+            "Foto terdeteksi manusia, bukan ternak. Unggah foto sapi, kambing, atau ayam.",
+            spesies, info, "pemeriksa-objek", mulai,
+            ["Foto terdeteksi manusia, bukan ternak"],
+        )
+    if alasan_objek == "objek":
+        return balas_tidak_dikenali(
+            "Foto terdeteksi objek selain ternak. Ambil foto sapi, kambing, atau ayam yang jelas.",
+            spesies, info, "pemeriksa-objek", mulai,
+            ["Foto terdeteksi objek, bukan ternak"],
+        )
+
+    ada_makanan_coco = any(nama in OBJEK_MAKANAN_COCO and skor >= 0.40 for nama, skor in objek_coco)
+    ada_ternak_coco = any(nama in HEWAN_TERNAK_COCO and skor >= 0.25 for nama, skor in objek_coco)
+    if deteksi_makanan(rgb, kategori_imagenet) and not ada_ternak_coco:
+        pengecualian_ayam = spesies == "ayam" and pred_sp == "ayam" and sim_terpilih >= 0.45 and not ada_makanan_coco
+        if not pengecualian_ayam:
+            return balas_tidak_dikenali(
+                "Foto terdeteksi makanan atau objek, bukan ternak. Ambil foto bagian tubuh ternak yang jelas.",
+                spesies, info, "pemeriksa-makanan", mulai,
+                ["Foto terdeteksi makanan atau objek, bukan ternak"],
+            )
+
+    if deteksi_bangunan(rgb, kategori_imagenet) and not ada_ternak_coco and not cocok_dataset_kuat:
+        return balas_tidak_dikenali(
+            "Foto terdeteksi bangunan atau lingkungan, bukan ternak. Ambil foto bagian tubuh ternak yang jelas.",
+            spesies, info, "pemeriksa-bangunan", mulai,
+            ["Foto terdeteksi bangunan atau lingkungan, bukan ternak"],
+        )
+
+    if deteksi_hewan_bukan_ternak(rgb, kategori_imagenet, objek_coco, cocok_dataset=cocok_dataset_kuat):
+        return balas_tidak_dikenali(
+            "Foto terdeteksi hewan selain ternak. Hanya sapi, kambing, dan ayam yang dapat dipindai.",
+            spesies, info, "pemeriksa-hewan", mulai,
+            ["Foto terdeteksi hewan selain ternak"],
+        )
+
+    spesies_coco = cek_ketidaksesuaian_coco(spesies, objek_coco)
+    if spesies_coco:
+        return balas_tidak_dikenali(
+            f"Foto terdeteksi sebagai {spesies_coco}, bukan {spesies}. Pilih jenis ternak {spesies_coco} atau unggah foto {spesies}.",
+            spesies, info, "pemeriksa-spesies-coco", mulai,
+            [f"Foto terdeteksi sebagai {spesies_coco}, bukan {spesies}"],
+        )
+
+    if MODEL_SPESIES is not None and pred_sp is not None:
+        sim_pred = sim_spesies.get(pred_sp, 0.0)
+        sp_lain = max((k for k in sim_spesies if k != spesies), key=lambda k: sim_spesies[k], default=None)
+        sim_lain = sim_spesies.get(sp_lain, 0.0) if sp_lain else 0.0
+
+        if pred_sp != spesies and prob_pred >= AMBANG_BEDA_SPESIES:
+            return balas_tidak_dikenali(
+                f"Foto lebih sesuai dengan {pred_sp}, bukan {spesies}. Pilih jenis ternak {pred_sp} atau unggah foto {spesies}.",
+                spesies, info, "verifikator-spesies", mulai,
+                [f"Foto terdeteksi lebih mirip {pred_sp} ({round(prob_pred * 100)}%), bukan {spesies}"],
+            )
+
+        if sp_lain and sim_lain >= sim_terpilih + 0.12 and sim_lain >= 0.30:
+            return balas_tidak_dikenali(
+                f"Foto lebih mendekati ciri visual {sp_lain} pada dataset, bukan {spesies}. Pilih jenis ternak {sp_lain} atau unggah foto {spesies}.",
+                spesies, info, "verifikator-prototipe", mulai,
+                [f"Ciri visual lebih dekat ke {sp_lain}, bukan {spesies}"],
+            )
+
+        if (
+            spesies == "kambing"
+            and any(n == "cow" and s >= 0.65 for n, s in objek_coco)
+            and (prob_spesies.get("sapi", 0.0) >= 0.25 or sim_spesies.get("sapi", 0.0) >= sim_terpilih - 0.03)
+        ):
+            return balas_tidak_dikenali(
+                "Foto terdeteksi sebagai sapi, bukan kambing. Pilih jenis ternak sapi atau unggah foto kambing.",
+                spesies, info, "verifikator-sapi-coco", mulai,
+                ["Foto terdeteksi sebagai sapi, bukan kambing"],
+            )
+
+        coco_sesuai = (
+            (spesies == "sapi" and any(n == "cow" and s >= 0.45 for n, s in objek_coco))
+            or (spesies == "kambing" and any(n == "sheep" and s >= 0.45 for n, s in objek_coco))
+            or (spesies == "ayam" and any(n == "bird" and s >= 0.45 for n, s in objek_coco))
+        )
+        if sim_terpilih < AMBANG_KEMIRIPAN_SPESIES and not coco_sesuai:
+            return balas_tidak_dikenali(
+                f"Foto tidak sesuai dengan ciri ternak {spesies} pada dataset. Pastikan foto jelas menampilkan sapi, kambing, atau ayam.",
+                spesies, info, "verifikator-dataset", mulai,
+                [f"Foto di luar pola visual dataset {spesies}"],
+            )
+
+    fitur_visual: list[str] = []
+
+    if model and embedding is not None:
         penyakit, confidence, peringkat = model.prediksi(embedding)
         nama_model = model.nama
         fitur_visual = list(CIRI_KELAS.get(penyakit, []))
@@ -745,21 +883,11 @@ def predict():
 
     if tidak_dikenali:
         catatan_foto = [f for f in fitur_visual if f.startswith("Catatan foto:")]
-        durasi = round((time.perf_counter() - mulai) * 1000, 1)
-        return jsonify(
-            status="tidak_dikenali",
-            pesan="Foto tidak terlihat seperti ternak atau terlalu gelap/buram. Ambil ulang foto bagian tubuh ternak yang jelas.",
-            spesies=spesies,
-            penyakit="Tidak dapat dikenali",
-            confidence=confidence,
-            margin=margin,
-            fitur_visual=catatan_foto + ["Foto tidak menunjukkan ciri ternak yang jelas"],
-            kualitas_foto=info,
-            peringkat=peringkat,
-            peringatan=True,
-            model=nama_model,
-            pendapat_kedua=None,
-            durasi_ms=durasi,
+        return balas_tidak_dikenali(
+            "Foto tidak terlihat seperti ternak atau terlalu gelap/buram. Ambil ulang foto bagian tubuh ternak yang jelas.",
+            spesies, info, nama_model, mulai,
+            catatan_foto + ["Foto tidak menunjukkan ciri ternak yang jelas"],
+            confidence=confidence, margin=margin, peringkat=peringkat,
         )
 
     pendapat = None
@@ -775,6 +903,19 @@ def predict():
             pendapat = None
         finally:
             pelaksana.shutdown(wait=False)
+
+    if pendapat:
+        sp_gemini = pendapat.pop("spesies_terdeteksi", "")
+        sesuai_gemini = pendapat.pop("spesies_sesuai", True)
+        if not sesuai_gemini or (sp_gemini in ("sapi", "kambing", "ayam") and sp_gemini != spesies) or sp_gemini in ("hewan_lain", "bukan_ternak"):
+            if sp_gemini in ("sapi", "kambing", "ayam") and sp_gemini != spesies:
+                pesan = f"Foto terdeteksi sebagai {sp_gemini}, bukan {spesies}. Pilih jenis ternak {sp_gemini} atau unggah foto {spesies}."
+            else:
+                pesan = "Foto bukan ternak sapi, kambing, atau ayam yang valid. Unggah foto ternak yang sesuai."
+            return balas_tidak_dikenali(
+                pesan, spesies, info, "verifikator-gemini", mulai,
+                [pendapat.get("kesan") or pesan],
+            )
 
     durasi = round((time.perf_counter() - mulai) * 1000, 1)
 

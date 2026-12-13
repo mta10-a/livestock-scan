@@ -4,7 +4,7 @@ Aplikasi web responsif dan PWA (*Progressive Web App*) untuk deteksi dini **peny
 
 ## Fitur Utama
 
-- Registrasi, login, dan lupa kata sandi dengan verifikasi OTP 6 angka via email (Resend / SMTP, dengan fallback mode demo lokal) serta sesi berbasis cookie `httpOnly` + JWT
+- Registrasi akun baru dengan verifikasi OTP 6 angka via email (Resend / SMTP, dengan fallback mode demo lokal), lupa kata sandi langsung tanpa OTP, serta sesi berbasis cookie `httpOnly` + JWT
 - Pembagian hak akses peran (**Peternak**, **Dokter Hewan**, dan **Admin**)
 - Pemindaian multi-spesies otomatis berdasarkan jenis ternak:
   - **Sapi**: Sehat, PMK, LSD (akurasi uji 69,8%)
@@ -105,7 +105,6 @@ backend/         # Server Express (server.js), SQLite/Turso (db.js, db-turso.js)
                  # email OTP (email.js), Midtrans, dan rute API (rute/)
 frontend/        # Antarmuka web responsif & PWA (HTML, CSS, JS, manifest, sw.js)
 tests/           # Skrip uji otomatis API (uji-api.mjs)
-docs/            # Panduan deploy, Black Box & White Box testing, dan log uji API
 ```
 
 ## Pengujian Otomatis
@@ -115,8 +114,6 @@ Pastikan layanan AI (`127.0.0.1:5000`) dan backend (`127.0.0.1:3000`) sedang ber
 ```powershell
 node tests/uji-api.mjs
 ```
-
-Hasil pengujian terakhir: **127 pemeriksaan API lulus, 0 gagal** (rincian ada di `docs/hasil-uji-api.txt`, `docs/Uji_BlackBox.md`, dan `docs/Uji_WhiteBox.md`).
 
 ## Catatan
 

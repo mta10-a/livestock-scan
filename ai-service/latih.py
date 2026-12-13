@@ -292,7 +292,7 @@ def softmax(z: np.ndarray) -> np.ndarray:
     e = np.exp(z)
     return e / e.sum(axis=1, keepdims=True)
 
-def latih_linear(X: np.ndarray, y: np.ndarray, jumlah_kelas: int, epochs: int = 600):
+def latih_linear(X: np.ndarray, y: np.ndarray, jumlah_kelas: int, epochs: int = 600, reg: float = 1e-4):
     n, d = X.shape
     W = np.zeros((d, jumlah_kelas), dtype=np.float32)
     b = np.zeros(jumlah_kelas, dtype=np.float32)
@@ -304,7 +304,6 @@ def latih_linear(X: np.ndarray, y: np.ndarray, jumlah_kelas: int, epochs: int = 
     Y[np.arange(n), y] = 1
     klas_berat = n / (jumlah_kelas * np.bincount(y, minlength=jumlah_kelas))
     bobot = klas_berat[y][:, None].astype(np.float32)
-    reg = 1e-4
 
     for ep in range(1, epochs + 1):
         P = softmax(X @ W + b)
@@ -414,10 +413,81 @@ def latih_spesies(spesies: str, dataset_root: Path, ekstrak, periksa_saja: bool,
     hasil["penyaringan"] = laporan
     return hasil
 
+def buat_prototipe(X: np.ndarray, k: int = 24, iterasi: int = 15) -> np.ndarray:
+    rng = np.random.default_rng(42)
+    jumlah = min(k, len(X))
+    if jumlah == 0:
+        return np.zeros((0, X.shape[1]), dtype=np.float32)
+    indeks = rng.choice(len(X), size=jumlah, replace=False)
+    pusat = X[indeks].copy()
+    for _ in range(iterasi):
+        tetangga = (X @ pusat.T).argmax(axis=1)
+        baru = []
+        for j in range(len(pusat)):
+            anggota = X[tetangga == j]
+            if len(anggota):
+                c = anggota.mean(axis=0)
+                norma = float(np.linalg.norm(c))
+                if norma > 1e-8:
+                    c = c / norma
+                baru.append(c)
+        if not baru:
+            break
+        pusat = np.stack(baru).astype(np.float32)
+    return pusat
+
+def latih_penentu_spesies(dataset_root: Path, ekstrak) -> dict | None:
+    print("\n=== SPESIES (Sapi / Kambing / Ayam) ===")
+    kelas_spesies = sorted(SPESIES_SPEC.keys())
+    X_latih, y_latih, X_valid, y_valid, X_uji, y_uji = [], [], [], [], [], []
+    prototipe = {}
+
+    for idx, sp in enumerate(kelas_spesies):
+        butir, _ = kumpulkan(dataset_root, sp, tulis_montase=False)
+        if not butir:
+            print(f"  ! data {sp} kosong")
+            return None
+        X = embedding_semua(butir, ekstrak, sp)
+        split = np.array([s for _p, _k, s in butir])
+        tr = np.where(split == "train")[0]
+        va = np.where(split == "valid")[0]
+        te = np.where(split == "test")[0]
+        if len(va) == 0:
+            va = te
+        prototipe[f"proto_{sp}"] = buat_prototipe(X[tr] if len(tr) else X)
+        X_latih.append(X[tr]); y_latih.append(np.full(len(tr), idx, dtype=np.int64))
+        X_valid.append(X[va]); y_valid.append(np.full(len(va), idx, dtype=np.int64))
+        X_uji.append(X[te]);   y_uji.append(np.full(len(te), idx, dtype=np.int64))
+
+    X_tr = np.vstack(X_latih); y_tr = np.concatenate(y_latih)
+    X_va = np.vstack(X_valid); y_va = np.concatenate(y_valid)
+    X_te = np.vstack(X_uji);   y_te = np.concatenate(y_uji)
+
+    W, b = latih_linear(X_tr, y_tr, len(kelas_spesies), epochs=500, reg=1e-2)
+    suhu = kalibrasi_suhu(X_va @ W + b, y_va) if len(y_va) else 1.0
+    P = softmax((X_te @ W + b) / suhu) if len(y_te) else np.zeros((0, len(kelas_spesies)))
+    hasil = {"suhu": suhu, "kelas": kelas_spesies}
+    if len(y_te):
+        hasil.update(laporan_uji(P, y_te, kelas_spesies))
+        print(f"  akurasi uji spesies: {hasil['akurasi_uji'] * 100:.1f}% ({hasil['jumlah_uji']} gambar)")
+
+    X_penuh = np.vstack([X_tr, X_va, X_te])
+    y_penuh = np.concatenate([y_tr, y_va, y_te])
+    W, b = latih_linear(X_penuh, y_penuh, len(kelas_spesies), epochs=500, reg=1e-2)
+
+    np.savez_compressed(
+        MODEL_DIR / "spesies.npz",
+        W=W, b=b, suhu=np.float32(suhu),
+        kelas=np.array(kelas_spesies),
+        **prototipe,
+    )
+    return hasil
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Latih model nyata LivestockHealth Scan")
     p.add_argument("--dataset", default=str(Path(__file__).resolve().parents[2] / "IPPL dataset"))
     p.add_argument("--spesies", choices=list(SPESIES_SPEC), help="latih satu spesies saja")
+    p.add_argument("--spesies-saja", action="store_true", help="hanya latih model verifikasi spesies")
     p.add_argument("--periksa", action="store_true", help="hanya cek kebersihan dataset")
     p.add_argument("--maks", type=int, help="batasi gambar per kelas (untuk uji cepat)")
     a = p.parse_args()
@@ -429,7 +499,7 @@ def main() -> int:
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     ekstrak = None if a.periksa else buat_pengekstrak()
 
-    spesies_daftar = [a.spesies] if a.spesies else list(SPESIES_SPEC)
+    spesies_daftar = [] if a.spesies_saja else ([a.spesies] if a.spesies else list(SPESIES_SPEC))
     metadata = {}
     berkas_meta = MODEL_DIR / "metadata.json"
     if berkas_meta.exists():
@@ -440,6 +510,11 @@ def main() -> int:
         hasil = latih_spesies(sp, dataset_root, ekstrak, a.periksa, a.maks)
         if hasil:
             metadata[sp] = hasil
+
+    if not a.periksa and (a.spesies_saja or not a.spesies) and not a.maks:
+        hasil_sp = latih_penentu_spesies(dataset_root, ekstrak)
+        if hasil_sp:
+            metadata["spesies"] = hasil_sp
 
     if not a.periksa:
         berkas_meta.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")

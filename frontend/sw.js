@@ -1,4 +1,4 @@
-const CACHE = 'lhs-v2';
+const CACHE = 'lhs-v3';
 const ASET = [
   '/style.css',
   '/app.js',
@@ -6,7 +6,7 @@ const ASET = [
   '/img/favicon.png',
   '/img/icon-192.png',
   '/manifest.webmanifest',
-  '/beranda.html',
+  '/login.html',
 ];
 
 self.addEventListener('install', (event) => {
@@ -28,7 +28,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (event.request.mode === 'navigate') {
-    event.respondWith(fetch(event.request).catch(() => caches.match('/beranda.html')));
+    event.respondWith(fetch(event.request).catch(() => caches.match('/login.html')));
     return;
   }
   event.respondWith(

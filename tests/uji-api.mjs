@@ -5,13 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const B1 = process.env.BASE1 || 'http://127.0.0.1:3000';
+const PAKAI_AI_EKSTERNAL = Boolean(process.env.FLASK_URL);
+const PORT_AI_UJI = Number(process.env.PORT_AI_UJI || 5100);
+const FLASK_URL_UJI = process.env.FLASK_URL || `http://127.0.0.1:${PORT_AI_UJI}`;
+const PAKAI_B1_EKSTERNAL = Boolean(process.env.BASE1);
+const PORT_UTAMA = Number(process.env.PORT_UTAMA || 3100);
+const B1 = process.env.BASE1 || `http://127.0.0.1:${PORT_UTAMA}`;
 
 const PORT_UJI = Number(process.env.PORT_UJI || 3101);
 const B2 = process.env.BASE2 || `http://127.0.0.1:${PORT_UJI}`;
 const DIR_INI = fileURLToPath(new URL('.', import.meta.url));
 
 const DIR_BACKEND = path.join(DIR_INI, '..', 'backend');
+const DIR_AI = path.join(DIR_INI, '..', 'ai-service');
+const DIR_DATA_UTAMA = path.join(os.tmpdir(), 'livestockhealth-uji-utama');
 
 let lulus = 0, gagal = 0;
 const catatan = [];
@@ -71,18 +78,55 @@ async function tungguBackend(base, percobaan = 40) {
   return false;
 }
 
-function angkatBackendUji() {
+function hapusAman(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+}
+
+function angkatBackendUji(port = PORT_UJI, flaskUrl = 'http://127.0.0.1:5999', dataDir = path.join(os.tmpdir(), 'livestockhealth-uji')) {
+  hapusAman(dataDir);
   const anak = spawn(process.execPath, ['server.js'], {
     cwd: DIR_BACKEND,
     env: {
       ...process.env,
-      PORT: String(PORT_UJI),
-      FLASK_URL: 'http://127.0.0.1:5999',
-      DATA_DIR: path.join(os.tmpdir(), 'livestockhealth-uji'),
+      ABAIKAN_DOTENV: '1',
+      OTP_DEMO: '1',
+      RATE_LIMIT_MAX: '1000',
+      PORT: String(port),
+      FLASK_URL: flaskUrl,
+      DATA_DIR: dataDir,
     },
     stdio: 'ignore',
   });
   return anak;
+}
+
+function angkatAiUji(port = PORT_AI_UJI) {
+  const kandidat = [
+    path.join(DIR_AI, '.venv-mediapipe', 'Scripts', 'python.exe'),
+    path.join(DIR_AI, '.venv-mediapipe', 'bin', 'python'),
+    'python',
+  ];
+  const pythonBin = kandidat.find((p) => p === 'python' || fs.existsSync(p));
+  return spawn(pythonBin, ['app.py'], {
+    cwd: DIR_AI,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      GEMINI_API_KEY: '',
+    },
+    stdio: 'ignore',
+  });
+}
+
+async function tungguAi(url, percobaan = 40) {
+  for (let i = 0; i < percobaan; i++) {
+    try {
+      const r = await fetch(`${url}/health`);
+      if (r.ok) return true;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
 }
 
 const JPG_B64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDT8P6cJW8ON/YWjzmXRXcGV8ed/wAe/wC8f92cPz0+b7zc+rfDmm7/APhGv+Kf0WXzNEd/nk/1v/Ht87/uj83Pv95ufV/h7T/N/wCEd/4kekTebozyfvXx53/Hv+8f92cP83+199ufVPD+nCVvDjf2Fo85l0V3BlfHnf8AHv8AvH/dnD89Pm+83Pr5J643w5pu/wD4Rr/in9Fl8zRHf55P9b/x7fO/7o/Nz7/ebn1PDmm7/wDhGv8Ain9Fl8zRHf55P9b/AMe3zv8Auj83Pv8Aebn1PDmm7/8AhGv+Kf0WXzNEd/nk/wBb/wAe3zv+6Pzc+/3m59Tw5pu//hGv+Kf0WXzNEd/nk/1v/Ht87/uj83Pv95ufUAf4e0/zf+Ed/wCJHpE3m6M8n718ed/x7/vH/dnD/N/tffbn1PD2n+b/AMI7/wASPSJvN0Z5P3r487/j3/eP+7OH+b/a++3PqeHtP83/AIR3/iR6RN5ujPJ+9fHnf8e/7x/3Zw/zf7X3259Tw9p/m/8ACO/8SPSJvN0Z5P3r487/AI9/3j/uzh/m/wBr77c+oAnh/ThK3hxv7C0ecy6K7gyvjzv+Pf8AeP8Auzh+enzfebn1b4c03f8A8I1/xT+iy+Zojv8APJ/rf+Pb53/dH5uff7zc+r/D2n+b/wAI7/xI9Im83Rnk/evjzv8Aj3/eP+7OH+b/AGvvtz6p4f04St4cb+wtHnMuiu4Mr487/j3/AHj/ALs4fnp833m59QD/2Q==';
@@ -92,6 +136,10 @@ const dariBase64 = (b64) => Uint8Array.from(Buffer.from(b64, 'base64'));
 
 const fotoJpeg = (nama = 'foto.jpg') => new File([dariBase64(JPG_B64)], nama, { type: 'image/jpeg' });
 const fotoPng = (nama = 'foto.png') => new File([dariBase64(PNG_B64)], nama, { type: 'image/png' });
+const fotoTernak = (spesies, nama) => {
+  const buf = fs.readFileSync(path.join(DIR_INI, 'fixtures', `${spesies}.jpg`));
+  return new File([buf], nama || `${spesies}.jpg`, { type: 'image/jpeg' });
+};
 const fotoTxt = () => new File([new Uint8Array(16)], 'catatan.txt', { type: 'text/plain' });
 const fotoPalsu = () => new File([new Uint8Array(2048).fill(7)], 'palsu.jpg', { type: 'image/jpeg' });
 const fotoBesar = () => new File([new Uint8Array(6 * 1024 * 1024)], 'besar.jpg', { type: 'image/jpeg' });
@@ -124,19 +172,25 @@ async function daftarTerverifikasi(base, nama, email) {
 }
 
 function kunciMidtrans() {
-  try {
-    const isi = fs.readFileSync(path.join(DIR_BACKEND, 'data', '.midtrans'), 'utf8');
-    const hasil = {};
-    for (const baris of isi.split(/\r?\n/)) {
-      const potong = baris.trim();
-      if (!potong || potong.startsWith('#')) continue;
-      const i = potong.indexOf('=');
-      if (i > 0) hasil[potong.slice(0, i).trim()] = potong.slice(i + 1).trim();
-    }
-    return hasil.MIDTRANS_SIGNATURE_KEY || hasil.MIDTRANS_SERVER_KEY || '';
-  } catch {
-    return '';
+  const kandidat = [
+    path.join(DIR_BACKEND, 'data', '.midtrans'),
+    path.join(DIR_BACKEND, '..', '.env'),
+  ];
+  for (const berkas of kandidat) {
+    try {
+      const isi = fs.readFileSync(berkas, 'utf8');
+      const hasil = {};
+      for (const baris of isi.split(/\r?\n/)) {
+        const potong = baris.trim();
+        if (!potong || potong.startsWith('#')) continue;
+        const i = potong.indexOf('=');
+        if (i > 0) hasil[potong.slice(0, i).trim()] = potong.slice(i + 1).trim();
+      }
+      const kunci = hasil.MIDTRANS_SIGNATURE_KEY || hasil.MIDTRANS_SERVER_KEY || '';
+      if (kunci) return kunci;
+    } catch {}
   }
+  return '';
 }
 
 async function tandaiLunas(base, kode, total) {
@@ -165,6 +219,19 @@ async function tandaiLunas(base, kode, total) {
 async function main() {
   console.log('== Uji API LivestockHealth Scan ==\n');
 
+  let anakAi = null;
+  let anakUtama = null;
+  if (!PAKAI_B1_EKSTERNAL) {
+    if (!PAKAI_AI_EKSTERNAL) anakAi = angkatAiUji(PORT_AI_UJI);
+    if (!await tungguAi(FLASK_URL_UJI)) {
+      console.error(`Layanan AI tidak merespons di ${FLASK_URL_UJI}.`);
+      if (anakAi) anakAi.kill();
+      process.exit(1);
+    }
+    anakUtama = angkatBackendUji(PORT_UTAMA, FLASK_URL_UJI, DIR_DATA_UTAMA);
+  }
+
+  try {
   if (!await tungguBackend(B1)) { console.error('Backend tidak merespons di ' + B1); process.exit(1); }
 
   const emailA = emailUnik();
@@ -234,12 +301,24 @@ async function main() {
   r = await kirim(B1, '/api/scan', { method: 'POST', token: tokenA, form });
   cek('RF-06 scan tanpa foto -> 400', r.status === 400, String(r.status));
 
-  r = await kirim(B1, '/api/me', { token: tokenA });
-  cek('Validasi gagal TIDAK memotong kuota (tetap 3)', r.data.sisa_scan === 3, String(r.data.sisa_scan));
-
   form = new FormData();
   form.append('spesies', 'sapi');
   form.append('gambar', fotoJpeg());
+  r = await kirim(B1, '/api/scan', { method: 'POST', token: tokenA, form });
+  cek('Filter AI: gambar bukan ternak ditolak -> 422', r.status === 422 && r.data.status === 'tidak_dikenali', JSON.stringify(r.data).slice(0, 160));
+
+  form = new FormData();
+  form.append('spesies', 'kambing');
+  form.append('gambar', fotoTernak('sapi'));
+  r = await kirim(B1, '/api/scan', { method: 'POST', token: tokenA, form });
+  cek('Filter AI: foto sapi dikirim sebagai kambing ditolak -> 422', r.status === 422 && r.data.status === 'tidak_dikenali', JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/me', { token: tokenA });
+  cek('Validasi & penolakan AI TIDAK memotong kuota (tetap 3)', r.data.sisa_scan === 3, String(r.data.sisa_scan));
+
+  form = new FormData();
+  form.append('spesies', 'sapi');
+  form.append('gambar', fotoTernak('sapi'));
   form.append('gejala', 'luka di mulut');
   r = await kirim(B1, '/api/scan', { method: 'POST', token: tokenA, form });
   cek('RF-05 s.d RF-16 scan valid -> 201', r.status === 201, JSON.stringify(r.data).slice(0, 200));
@@ -277,7 +356,7 @@ async function main() {
   for (const sp of ['kambing', 'ayam']) {
     form = new FormData();
     form.append('spesies', sp);
-    form.append('gambar', fotoPng(`${sp}.png`));
+    form.append('gambar', fotoTernak(sp, `${sp}.jpg`));
     r = await kirim(B1, '/api/scan', { method: 'POST', token: tokenA, form });
     cek(`RF-05 scan ${sp} berhasil`, r.status === 201, String(r.status));
   }
@@ -346,7 +425,9 @@ async function main() {
   );
 
   const konfSert = await kirim(B1, '/api/pembayaran/config', { token: tokenA });
-  if (konfSert.data.gateway === 'simulasi') {
+  if (!pesananSertifikat?.kode) {
+    r = null;
+  } else if (konfSert.data.gateway === 'simulasi') {
     r = await kirim(B1, `/api/pembayaran/${pesananSertifikat.kode}/bayar`, { method: 'POST', token: tokenA });
   } else {
     r = await tandaiLunas(B1, pesananSertifikat.kode, pesananSertifikat.total);
@@ -669,7 +750,9 @@ async function main() {
   const idKonsul = r.data.konsultasi?.id;
   const pesananKonsul = r.data.pesanan;
 
-  if (konfSert.data.gateway === 'simulasi') {
+  if (!pesananKonsul?.kode) {
+    r = null;
+  } else if (konfSert.data.gateway === 'simulasi') {
     r = await kirim(B1, `/api/pembayaran/${pesananKonsul.kode}/bayar`, { method: 'POST', token: tokenA });
   } else {
     r = await tandaiLunas(B1, pesananKonsul.kode, pesananKonsul.total);
@@ -729,39 +812,29 @@ async function main() {
     cek(`Halaman ${berkas} tersaji`, h.status === 200, String(h.status));
   }
 
-  r = await kirim(B1, '/api/lupa-password', { method: 'POST', body: { email: emailB } });
-  const otpReset = r.data.otp_demo;
-  cek(
-    'Lupa password mengirim OTP reset',
-    r.status === 200 && /^[0-9]{6}$/.test(String(otpReset || '')),
-    JSON.stringify(r.data).slice(0, 160)
-  );
-
-  r = await kirim(B1, '/api/lupa-password', { method: 'POST', body: { email: 'tidak-terdaftar@mail.com' } });
-  cek(
-    'Lupa password email tidak terdaftar tetap respons umum',
-    r.status === 200 && !r.data.otp_demo && /jika email terdaftar/i.test(String(r.data.pesan || '')),
-    JSON.stringify(r.data).slice(0, 160)
-  );
-
-  r = await kirim(B1, '/api/lupa-password', { method: 'POST', body: { email: 'admin@livestockhealth.id' } });
-  cek(
-    'Lupa password akun demo diblokir tanpa kode',
-    r.status === 200 && !r.data.otp_demo,
-    JSON.stringify(r.data).slice(0, 160)
-  );
-
-  r = await kirim(B1, '/api/lupa-password/verifikasi', {
+  r = await kirim(B1, '/api/lupa-password', {
     method: 'POST',
-    body: { email: emailB, otp: '000000', password: 'baru12345' },
+    body: { email: 'tidak-terdaftar@mail.com', password: 'baru12345' },
   });
-  cek('Lupa password OTP salah -> 401', r.status === 401, String(r.status));
+  cek('Lupa password email tidak terdaftar -> 404', r.status === 404, String(r.status));
 
-  r = await kirim(B1, '/api/lupa-password/verifikasi', {
+  r = await kirim(B1, '/api/lupa-password', {
     method: 'POST',
-    body: { email: emailB, otp: otpReset, password: 'baru12345' },
+    body: { email: 'admin@livestockhealth.id', password: 'baru12345' },
   });
-  cek('Lupa password OTP benar -> kata sandi diperbarui', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  cek('Lupa password akun demo diblokir -> 403', r.status === 403, String(r.status));
+
+  r = await kirim(B1, '/api/lupa-password', {
+    method: 'POST',
+    body: { email: emailB, password: '123' },
+  });
+  cek('Lupa password kata sandi pendek -> 400', r.status === 400, String(r.status));
+
+  r = await kirim(B1, '/api/lupa-password', {
+    method: 'POST',
+    body: { email: emailB, password: 'baru12345' },
+  });
+  cek('Lupa password langsung tanpa OTP -> kata sandi diperbarui', r.status === 200, JSON.stringify(r.data).slice(0, 160));
 
   r = await kirim(B1, '/api/login', { method: 'POST', body: { email: emailB, password: 'rahasia123' } });
   cek('Login kata sandi lama setelah reset -> 401', r.status === 401, String(r.status));
@@ -796,11 +869,18 @@ async function main() {
   const html = await fetch(B1 + '/login.html');
   cek('Frontend login.html tersaji dari backend', html.status === 200, String(html.status));
 
-  await bersihkanAkun([emailA, emailB]);
+  if (PAKAI_B1_EKSTERNAL) await bersihkanAkun([emailA, emailB]);
 
   console.log(catatan.join('\n'));
   console.log(`\nRingkasan: ${lulus} lulus, ${gagal} gagal, dari ${lulus + gagal} pemeriksaan.`);
-  process.exit(gagal ? 1 : 0);
+  process.exitCode = gagal ? 1 : 0;
+  } finally {
+    if (anakUtama) anakUtama.kill();
+    if (anakAi) anakAi.kill();
+    await new Promise((r) => setTimeout(r, 250));
+    hapusAman(DIR_DATA_UTAMA);
+    hapusAman(path.join(os.tmpdir(), 'livestockhealth-uji'));
+  }
 }
 
 main().catch((e) => { console.error('Galat uji:', e); process.exit(1); });

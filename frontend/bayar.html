@@ -154,6 +154,7 @@
             cekStatus(true);
           },
           onPending: () => {
+            if (tombol) tombol.disabled = false;
             toast('Pembayaran menunggu penyelesaian.');
             cekStatus(false);
           },
