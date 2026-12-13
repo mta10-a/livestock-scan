@@ -181,7 +181,7 @@
     function tampilkanMidtrans(p) {
       const bisaSnap = Boolean(konfGateway.client_key && p.gateway_token);
       const tombolSnap = bisaSnap
-        ? '<button class="tombol" id="bayar-midtrans" type="button">Bayar dengan Midtrans</button>'
+        ? '<button class="tombol" id="bayar-midtrans" type="button">Bayar</button>'
         : '';
       const tautan = p.redirect_url
         ? `<a class="${bisaSnap ? 'tombol polos' : 'tombol'}" href="${esc(p.redirect_url)}">Buka pembayaran Midtrans</a>`

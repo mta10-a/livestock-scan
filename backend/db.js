@@ -306,7 +306,7 @@ if (jumlahPenyakit === 0) {
 
 const AKUN_DEMO = [
   { email: 'admin@livestockhealth.id', nama: 'Admin Demo', sandi: 'admin123', peran: 'admin' },
-  { email: 'dokter@livestockhealth.id', nama: 'drh. Demo Pratama', sandi: 'dokter123', peran: 'dokter' },
+  { email: 'dokter@livestockhealth.id', nama: 'drh. Mutia Rahmawati', sandi: 'dokter123', peran: 'dokter' },
 ];
 
 for (const akun of AKUN_DEMO) {
@@ -325,6 +325,8 @@ if (akunDokter && !db.prepare('SELECT user_id FROM dokter WHERE user_id = ?').ge
   ).run(akunDokter.id, 'DEMO-STR-0001', 'Kota Bandung', 'Akun contoh untuk demo konsultasi');
 }
 if (akunDokter) {
+  db.prepare("UPDATE users SET nama = ? WHERE id = ? AND nama = ?")
+    .run('drh. Mutia Rahmawati', akunDokter.id, 'drh. Demo Pratama');
   db.prepare(
     `UPDATE dokter SET jadwal_hari = COALESCE(jadwal_hari, 'Senin-Jumat'),
      jadwal_jam = COALESCE(jadwal_jam, '08.00-16.00') WHERE user_id = ?`

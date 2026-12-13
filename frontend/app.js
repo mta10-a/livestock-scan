@@ -111,24 +111,47 @@ function peranTersimpan() {
   try { return localStorage.getItem('peran_lhs') || 'peternak'; } catch { return 'peternak'; }
 }
 
-function navBawah(aktif, peran = 'peternak') {
+function tautanNav(aktif, peran = 'peternak') {
   const daftar = NAV_PERAN[peran] || NAV_PERAN.peternak;
   const aliasPeternak = { peta: 'lapor', konsultasi: 'beranda', sertifikat: 'riwayat' };
   const sorot = peran === 'peternak' ? (aliasPeternak[aktif] || aktif) : aktif;
-  return `<nav class="nav-bawah">
-    ${daftar.map((n) => `<a href="${n.href}" class="${sorot === n.kunci ? 'aktif' : ''}">${IKON[n.ikon]}<span>${n.label}</span></a>`).join('')}
-  </nav>`;
+  return daftar
+    .map((n) => `<a href="${n.href}" class="${sorot === n.kunci ? 'aktif' : ''}">${IKON[n.ikon]}<span>${n.label}</span></a>`)
+    .join('');
+}
+
+function navBawah(aktif, peran = 'peternak') {
+  return `<nav class="nav-bawah">${tautanNav(aktif, peran)}</nav>`;
+}
+
+function perbaruiNavAtas(aktif, peran) {
+  const bilah = document.querySelector('.bilah-atas');
+  if (!bilah) return;
+  let nav = el('nav-atas');
+  if (!nav) {
+    nav = document.createElement('nav');
+    nav.id = 'nav-atas';
+    nav.className = 'nav-atas';
+    nav.setAttribute('aria-label', 'Navigasi utama');
+    const spacer = bilah.querySelector('.spacer');
+    if (spacer) spacer.after(nav);
+    else bilah.appendChild(nav);
+  }
+  nav.innerHTML = tautanNav(aktif, peran);
 }
 
 async function pasangNavBawah(aktif) {
   const wadah = el('nav-bawah');
   if (!wadah) return;
-  wadah.innerHTML = navBawah(aktif, peranTersimpan());
+  const peranAwal = peranTersimpan();
+  wadah.innerHTML = navBawah(aktif, peranAwal);
+  perbaruiNavAtas(aktif, peranAwal);
   try {
     const me = await api('/api/me');
     if (me.peran) {
       try { localStorage.setItem('peran_lhs', me.peran); } catch {}
       wadah.innerHTML = navBawah(aktif, me.peran);
+      perbaruiNavAtas(aktif, me.peran);
     }
   } catch {}
 }
