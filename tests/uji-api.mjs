@@ -704,6 +704,39 @@ async function main() {
   r = await kirim(B1, '/api/admin/pengguna?q=Siti', { token: tokenAdmin });
   cek('RF-39 pencarian pengguna di admin', r.status === 200 && r.data.pengguna?.some((u) => u.email === emailB), JSON.stringify(r.data).slice(0, 160));
 
+  const emailDokBaru = emailUnik();
+  r = await kirim(B1, '/api/admin/dokter', {
+    method: 'POST',
+    token: tokenA,
+    body: { nama: 'drh. Tidak Sah', email: emailDokBaru, password: 'rahasia123', nomor_str: 'STR-9999' },
+  });
+  cek('Admin tambah dokter hanya untuk admin -> 403', r.status === 403, String(r.status));
+
+  r = await kirim(B1, '/api/admin/dokter', {
+    method: 'POST',
+    token: tokenAdmin,
+    body: {
+      nama: 'drh. Andi Pratama',
+      email: emailDokBaru,
+      password: 'rahasia123',
+      nomor_str: 'STR-ADM-2026',
+      wilayah: 'Kota Balikpapan',
+      jadwal_hari: 'Senin-Sabtu',
+      jadwal_jam: '09.00-17.00',
+    },
+  });
+  cek('Admin tambah dokter langsung terverifikasi -> 201', r.status === 201 && r.data.dokter?.status === 'terverifikasi', JSON.stringify(r.data).slice(0, 160));
+
+  r = await kirim(B1, '/api/admin/dokter', {
+    method: 'POST',
+    token: tokenAdmin,
+    body: { nama: 'drh. Duplikat', email: emailDokBaru, password: 'rahasia123', nomor_str: 'STR-DUP-1' },
+  });
+  cek('Admin tambah dokter email duplikat -> 409', r.status === 409, String(r.status));
+
+  r = await kirim(B1, '/api/login', { method: 'POST', body: { email: emailDokBaru, password: 'rahasia123' } });
+  cek('Dokter baru bisa langsung login -> 200', r.status === 200 && r.data.user?.peran === 'dokter', JSON.stringify(r.data).slice(0, 160));
+
   r = await kirim(B1, '/api/sertifikat/antrean', { token: tokenB });
   cek(
     'RF-22 dokter melihat antrean validasi sertifikat',

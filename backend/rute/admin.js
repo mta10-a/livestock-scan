@@ -1,5 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const bcrypt = require('bcryptjs');
 const { db, DIR_DATA } = require('../db');
 const { catatLog } = require('../log');
 const { daftarTarif } = require('../tarif');
@@ -191,6 +192,66 @@ module.exports = (app, { auth, authPeran, bodyJson }) => {
         dibuat: b.dibuat,
         diputuskan: b.diputuskan,
       })),
+    });
+  });
+
+  app.post('/api/admin/dokter', auth, authPeran('admin'), (req, res) => {
+    const body = bodyJson(req);
+    const nama = String(body.nama || '').trim().slice(0, 80);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const nomorStr = String(body.nomor_str || '').trim().slice(0, 40);
+    const wilayah = String(body.wilayah || '').trim().slice(0, 80);
+    const noHp = String(body.no_hp || '').trim().slice(0, 24);
+    const jadwalHari = String(body.jadwal_hari || 'Senin-Jumat').trim().slice(0, 40) || 'Senin-Jumat';
+    const jadwalJam = String(body.jadwal_jam || '08.00-16.00').trim().slice(0, 40) || '08.00-16.00';
+
+    if (nama.length < 3) return res.status(400).json({ error: 'Nama dokter minimal 3 karakter.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Format email tidak valid.' });
+    if (password.length < 6) return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
+    if (nomorStr.length < 4) return res.status(400).json({ error: 'Nomor STR minimal 4 karakter.' });
+    if (noHp && !/^[0-9+() -]{8,24}$/.test(noHp)) return res.status(400).json({ error: 'Nomor HP tidak valid.' });
+
+    const sudahAda = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    if (sudahAda) return res.status(409).json({ error: 'Email sudah terdaftar.' });
+
+    const hash = bcrypt.hashSync(password, 10);
+    let userId;
+    db.exec('BEGIN');
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO users (nama, email, password_hash, peran, status, no_hp, sisa_scan)
+           VALUES (?, ?, ?, 'dokter', 'aktif', ?, 3)`
+        )
+        .run(nama, email, hash, noHp || null);
+      userId = Number(info.lastInsertRowid);
+
+      db.prepare(
+        `INSERT INTO dokter (user_id, nomor_str, wilayah, status, catatan, jadwal_hari, jadwal_jam, diputuskan)
+         VALUES (?, ?, ?, 'terverifikasi', 'Ditambahkan oleh admin', ?, ?, datetime('now'))`
+      ).run(userId, nomorStr, wilayah || null, jadwalHari, jadwalJam);
+
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      console.error('[backend] gagal menambah dokter:', err);
+      return res.status(500).json({ error: 'Gagal menambahkan akun dokter.' });
+    }
+
+    catatLog(req.userId, 'tambah_dokter', `${userId} ${email} ${nomorStr}`);
+    res.status(201).json({
+      dokter: {
+        user_id: userId,
+        nama,
+        email,
+        nomor_str: nomorStr,
+        wilayah,
+        status: 'terverifikasi',
+        jadwal_hari: jadwalHari,
+        jadwal_jam: jadwalJam,
+      },
+      pesan: 'Akun dokter berhasil ditambahkan dan langsung terverifikasi.',
     });
   });
 

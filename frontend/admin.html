@@ -147,6 +147,36 @@
       }
     }
 
+    async function simpanDokterBaru(ev) {
+      ev.preventDefault();
+      setPesan('pesan-tambah-dokter', '');
+      try {
+        const hasil = await api('/api/admin/dokter', {
+          method: 'POST',
+          body: {
+            nama: el('dokter-nama').value.trim(),
+            email: el('dokter-email').value.trim(),
+            password: el('dokter-password').value,
+            nomor_str: el('dokter-str').value.trim(),
+            wilayah: el('dokter-wilayah').value.trim(),
+            no_hp: el('dokter-no-hp').value.trim(),
+            jadwal_hari: el('dokter-jadwal-hari').value.trim(),
+            jadwal_jam: el('dokter-jadwal-jam').value.trim(),
+          },
+        });
+        toast(hasil.pesan);
+        el('form-tambah-dokter').reset();
+        el('dokter-jadwal-hari').value = 'Senin-Jumat';
+        el('dokter-jadwal-jam').value = '08.00-16.00';
+        el('form-tambah-dokter').hidden = true;
+        await muatDokterAktif();
+        await muatPengguna(el('cari') ? el('cari').value.trim() : '');
+        await muatRingkasan();
+      } catch (err) {
+        setPesan('pesan-tambah-dokter', err.message);
+      }
+    }
+
     async function muatPengguna(q = '') {
       const wadah = el('daftar-pengguna');
       if (!wadah) return;
@@ -468,6 +498,53 @@
         <div id="daftar-dokter"></div>
 
         <div class="bagian"><span class="label-kecil">Dokter terverifikasi</span></div>
+        <button class="tombol mini" type="button" id="tombol-tambah-dokter" style="margin-bottom:10px">Tambah dokter</button>
+        <form class="kartu" id="form-tambah-dokter" hidden style="margin-bottom:12px">
+          <div class="baris-antara" style="margin-bottom:10px">
+            <span class="tebal">Tambah dokter baru</span>
+            <button class="tombol mini polos" type="button" id="batal-tambah-dokter">Batal</button>
+          </div>
+          <div class="medan">
+            <label for="dokter-nama">Nama lengkap (beserta gelar)</label>
+            <input id="dokter-nama" type="text" maxlength="80" placeholder="Contoh: drh. Budi Santoso" required />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="medan">
+              <label for="dokter-email">Email</label>
+              <input id="dokter-email" type="email" maxlength="120" placeholder="dokter@contoh.id" required />
+            </div>
+            <div class="medan">
+              <label for="dokter-password">Kata sandi</label>
+              <input id="dokter-password" type="password" minlength="6" placeholder="Minimal 6 karakter" required />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="medan">
+              <label for="dokter-str">Nomor STR</label>
+              <input id="dokter-str" type="text" maxlength="40" placeholder="STR-XXXX-XXXX" required />
+            </div>
+            <div class="medan">
+              <label for="dokter-wilayah">Wilayah praktik</label>
+              <input id="dokter-wilayah" type="text" maxlength="80" placeholder="Contoh: Kota Balikpapan" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+            <div class="medan">
+              <label for="dokter-no-hp">Nomor HP</label>
+              <input id="dokter-no-hp" type="tel" maxlength="24" placeholder="08xxxxxxxxxx" />
+            </div>
+            <div class="medan">
+              <label for="dokter-jadwal-hari">Hari praktik</label>
+              <input id="dokter-jadwal-hari" type="text" maxlength="40" value="Senin-Jumat" />
+            </div>
+            <div class="medan">
+              <label for="dokter-jadwal-jam">Jam praktik</label>
+              <input id="dokter-jadwal-jam" type="text" maxlength="40" value="08.00-16.00" />
+            </div>
+          </div>
+          <div class="pesan" id="pesan-tambah-dokter"></div>
+          <button class="tombol" type="submit">Simpan dokter</button>
+        </form>
         <div id="daftar-dokter-aktif"></div>
 
         <div class="bagian"><span class="label-kecil">Penyakit terbanyak</span></div>
@@ -590,6 +667,14 @@
       el('tutup-ubah').addEventListener('click', () => {
         el('form-ubah-pengguna').hidden = true;
       });
+      el('tombol-tambah-dokter').addEventListener('click', () => {
+        setPesan('pesan-tambah-dokter', '');
+        el('form-tambah-dokter').hidden = false;
+      });
+      el('batal-tambah-dokter').addEventListener('click', () => {
+        el('form-tambah-dokter').hidden = true;
+      });
+      el('form-tambah-dokter').addEventListener('submit', simpanDokterBaru);
       el('tombol-baru-penyakit').addEventListener('click', resetFormPenyakit);
       el('batal-penyakit').addEventListener('click', () => {
         el('form-penyakit').hidden = true;
