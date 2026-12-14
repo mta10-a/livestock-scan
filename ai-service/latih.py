@@ -73,10 +73,11 @@ SPESIES_SPEC = {
 }
 
 # Penyesuaian logit per kelas. Nilai positif menaikkan sensitivitas kelas tersebut.
-# LSD dinaikkan karena recall-nya rendah; konsekuensinya sebagian foto Sehat ikut
-# tertandai LSD. Untuk skrining, false negative LSD lebih berisiko.
+# Bias LSD sempat 0.66, tetapi menyebabkan banyak foto sapi sehat ikut tertandai
+# LSD (false positive). Nilai 0 dipakai agar sapi sehat tidak mudah dilabeli LSD;
+# sensitivitas LSD tetap dijaga lewat pemeriksaan margin/keyakinan di app.py.
 BIAS_KELAS = {
-    "sapi": {"Lumpy Skin Disease (LSD)": 0.66},
+    "sapi": {"Lumpy Skin Disease (LSD)": 0.0},
 }
 
 MIN_SISI = 64

@@ -51,11 +51,21 @@ UKURAN_MODEL = (224, 224)
 AMBANG_PERINGATAN = 0.70
 AMBANG_TIDAK_DIKENAL = float(os.environ.get("AMBANG_TIDAK_DIKENAL", 0.45))
 AMBANG_MARGIN = float(os.environ.get("AMBANG_MARGIN", 0.10))
+# Sapi sehat sering berdekatan dengan LSD; margin sedikit dilonggarkan khusus sapi
+# agar foto sehat tidak otomatis dianggap "tidak dikenali".
+AMBANG_MARGIN_SPESIES = {
+    "sapi": float(os.environ.get("AMBANG_MARGIN_SAPI", 0.08)),
+}
 AMBANG_MAKANAN = float(os.environ.get("AMBANG_MAKANAN", 0.15))
 AMBANG_MAKANAN_TOTAL = float(os.environ.get("AMBANG_MAKANAN_TOTAL", 0.30))
 AMBANG_BANGUNAN = float(os.environ.get("AMBANG_BANGUNAN", 0.15))
 AMBANG_BANGUNAN_TOTAL = float(os.environ.get("AMBANG_BANGUNAN_TOTAL", 0.30))
 AMBANG_KEMIRIPAN_SPESIES = float(os.environ.get("AMBANG_KEMIRIPAN_SPESIES", 0.16))
+# Embedding kambing lebih jauh dari prototipe, terutama pada foto close-up lesi.
+# Ambang khusus kambing dibuat lebih longgar agar foto kulit tetap bisa diperiksa.
+AMBANG_KEMIRIPAN_PER_SPESIES = {
+    "kambing": float(os.environ.get("AMBANG_KEMIRIPAN_KAMBING", 0.08)),
+}
 AMBANG_BEDA_SPESIES = float(os.environ.get("AMBANG_BEDA_SPESIES", 0.55))
 MAKS_PIKSEL = int(os.environ.get("MAKS_PIKSEL", 40_000_000))
 MAKS_SISI = int(os.environ.get("MAKS_SISI", 10_000))
@@ -434,18 +444,25 @@ def deteksi_hewan_bukan_ternak(
     kategori: list[tuple[str, float]] | None = None,
     objek_coco: list[tuple[str, float]] | None = None,
     cocok_dataset: bool = False,
+    spesies: str | None = None,
 ) -> bool:
     if objek_coco is None:
         objek_coco = deteksi_coco(rgb)
-    ada_ternak = any(nama in HEWAN_TERNAK_COCO and skor >= 0.25 for nama, skor in objek_coco)
+
+    # COCO tidak punya kelas "kambing"; kambing sering terbaca sebagai sheep/horse.
+    ternak_coco = set(HEWAN_TERNAK_COCO)
+    if spesies == "kambing":
+        ternak_coco.add("horse")
+
+    ada_ternak = any(nama in ternak_coco and skor >= 0.25 for nama, skor in objek_coco)
     if ada_ternak:
         return False
 
     hewan_coco_lain = any(
-        nama in HEWAN_COCO and nama not in HEWAN_TERNAK_COCO and skor >= 0.55
+        nama in HEWAN_COCO and nama not in ternak_coco and skor >= 0.55
         for nama, skor in objek_coco
     )
-    if hewan_coco_lain and not cocok_dataset:
+    if hewan_coco_lain and not cocok_dataset and spesies != "kambing":
         return True
 
     if kategori is None:
@@ -455,6 +472,10 @@ def deteksi_hewan_bukan_ternak(
 
     skor_hewan = sum(skor for label, skor in kategori if label in LABEL_HEWAN_BUKAN_TERNAK)
     label_kuat = any(label in LABEL_HEWAN_BUKAN_TERNAK and skor >= 0.30 for label, skor in kategori)
+    if spesies == "kambing":
+        # Close-up kulit kambing bisa terbaca "bear"/"horse" oleh COCO dan label
+        # ImageNet yang lemah tersebar. Veto hanya jika ada satu label yang kuat.
+        return label_kuat and not cocok_dataset
     return (label_kuat or skor_hewan >= 0.40) and not cocok_dataset
 
 def cek_ketidaksesuaian_coco(spesies: str, objek_coco: list[tuple[str, float]]) -> str | None:
@@ -677,7 +698,10 @@ def health():
         pemeriksa_hewan="aktif" if LABEL_HEWAN_BUKAN_TERNAK and BERKAS_DETEKTOR.exists() else "tidak aktif",
         verifikator_spesies="aktif" if MODEL_SPESIES is not None else "tidak aktif",
         ambang_tidak_dikenali=AMBANG_TIDAK_DIKENAL,
+        ambang_margin=AMBANG_MARGIN,
+        ambang_margin_sapi=AMBANG_MARGIN_SPESIES["sapi"],
         ambang_kemiripan_spesies=AMBANG_KEMIRIPAN_SPESIES,
+        ambang_kemiripan_kambing=AMBANG_KEMIRIPAN_PER_SPESIES["kambing"],
         ambang_makanan=AMBANG_MAKANAN,
         ambang_makanan_total=AMBANG_MAKANAN_TOTAL,
         ambang_bangunan=AMBANG_BANGUNAN,
@@ -797,7 +821,7 @@ def predict():
             ["Foto terdeteksi bangunan atau lingkungan, bukan ternak"],
         )
 
-    if deteksi_hewan_bukan_ternak(rgb, kategori_imagenet, objek_coco, cocok_dataset=cocok_dataset_kuat):
+    if deteksi_hewan_bukan_ternak(rgb, kategori_imagenet, objek_coco, cocok_dataset=cocok_dataset_kuat, spesies=spesies):
         return balas_tidak_dikenali(
             "Foto terdeteksi hewan selain ternak. Hanya sapi, kambing, dan ayam yang dapat dipindai.",
             spesies, info, "pemeriksa-hewan", mulai,
@@ -817,14 +841,32 @@ def predict():
         sp_lain = max((k for k in sim_spesies if k != spesies), key=lambda k: sim_spesies[k], default=None)
         sim_lain = sim_spesies.get(sp_lain, 0.0) if sp_lain else 0.0
 
-        if pred_sp != spesies and prob_pred >= AMBANG_BEDA_SPESIES:
+        def coco_kuat(ambang: float) -> bool:
+            if spesies == "sapi":
+                return any(n == "cow" and s >= ambang for n, s in objek_coco)
+            if spesies == "kambing":
+                return any(n in ("sheep", "horse") and s >= ambang for n, s in objek_coco)
+            if spesies == "ayam":
+                return any(n == "bird" and s >= ambang for n, s in objek_coco)
+            return False
+
+        # Deteksi COCO yang sangat kuat (mis. bird 0.90 untuk ayam) lebih dipercaya
+        # daripada model spesies yang bisa keliru pada foto close-up.
+        if pred_sp != spesies and prob_pred >= AMBANG_BEDA_SPESIES and not coco_kuat(0.65):
             return balas_tidak_dikenali(
                 f"Foto lebih sesuai dengan {pred_sp}, bukan {spesies}. Pilih jenis ternak {pred_sp} atau unggah foto {spesies}.",
                 spesies, info, "verifikator-spesies", mulai,
                 [f"Foto terdeteksi lebih mirip {pred_sp} ({round(prob_pred * 100)}%), bukan {spesies}"],
             )
 
-        if sp_lain and sim_lain >= sim_terpilih + 0.12 and sim_lain >= 0.30:
+        # Prototipe hanya dipakai saat model spesies masih ragu. Kambing sering
+        # berdekatan dengan prototipe sapi, jadi jangan langsung menolak.
+        if (
+            sp_lain
+            and prob_pred < 0.50
+            and sim_lain >= sim_terpilih + 0.30
+            and sim_lain >= 0.55
+        ):
             return balas_tidak_dikenali(
                 f"Foto lebih mendekati ciri visual {sp_lain} pada dataset, bukan {spesies}. Pilih jenis ternak {sp_lain} atau unggah foto {spesies}.",
                 spesies, info, "verifikator-prototipe", mulai,
@@ -842,12 +884,9 @@ def predict():
                 ["Foto terdeteksi sebagai sapi, bukan kambing"],
             )
 
-        coco_sesuai = (
-            (spesies == "sapi" and any(n == "cow" and s >= 0.45 for n, s in objek_coco))
-            or (spesies == "kambing" and any(n == "sheep" and s >= 0.45 for n, s in objek_coco))
-            or (spesies == "ayam" and any(n == "bird" and s >= 0.45 for n, s in objek_coco))
-        )
-        if sim_terpilih < AMBANG_KEMIRIPAN_SPESIES and not coco_sesuai:
+        coco_sesuai = coco_kuat(0.45)
+        ambang_kemiripan = AMBANG_KEMIRIPAN_PER_SPESIES.get(spesies, AMBANG_KEMIRIPAN_SPESIES)
+        if sim_terpilih < ambang_kemiripan and not coco_sesuai:
             return balas_tidak_dikenali(
                 f"Foto tidak sesuai dengan ciri ternak {spesies} pada dataset. Pastikan foto jelas menampilkan sapi, kambing, atau ayam.",
                 spesies, info, "verifikator-dataset", mulai,
@@ -878,7 +917,8 @@ def predict():
         margin = round(float(peringkat[0]["peluang"]) - float(peringkat[1]["peluang"]), 4)
 
     tidak_dikenali = confidence < AMBANG_TIDAK_DIKENAL
-    if margin is not None and margin < AMBANG_MARGIN:
+    ambang_margin = AMBANG_MARGIN_SPESIES.get(spesies, AMBANG_MARGIN)
+    if margin is not None and margin < ambang_margin:
         tidak_dikenali = True
 
     if tidak_dikenali:
